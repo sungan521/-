@@ -83,11 +83,15 @@ class WebDavConfig:
 
 @dataclass
 class SyncPair:
-    """一对同步文件夹：本地目录 ↔ WebDAV 远端目录。"""
+    """一对同步文件夹：本地目录 ↔ WebDAV 远端目录。
+
+    direction: both=双向 | upload=仅上传（备份） | download=仅下载（拉取）
+    """
 
     local_path: str
     remote_path: str  # 相对 WebDAV 根的路径，如 "/docs"，末尾不带斜杠
     enabled: bool = True
+    direction: str = "both"
 
     def normalized_remote(self) -> str:
         p = "/" + self.remote_path.strip("/")
@@ -98,6 +102,7 @@ class SyncPair:
             "local_path": self.local_path,
             "remote_path": self.normalized_remote(),
             "enabled": self.enabled,
+            "direction": self.direction or "both",
         }
 
     @classmethod
@@ -106,6 +111,7 @@ class SyncPair:
             local_path=d.get("local_path") or "",
             remote_path=d.get("remote_path") or "",
             enabled=bool(d.get("enabled", True)),
+            direction=d.get("direction") or "both",
         )
 
 

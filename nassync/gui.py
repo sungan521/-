@@ -119,7 +119,7 @@ class SettingsWindow:
         ).pack(side="left")
 
         # ---- 卡片 2：同步文件夹 ----
-        pairs_card = self._card(outer, 3, "同步文件夹", "双向同步；删除的文件进回收站可找回")
+        pairs_card = self._card(outer, 3, "同步文件夹", "双向同步 · 可从 NAS 或本地任一侧开始添加")
         pairs_card.grid_columnconfigure(0, weight=1)
 
         self.pairs_box = ctk.CTkScrollableFrame(
@@ -327,19 +327,69 @@ class SettingsWindow:
         self._rebuild_pairs()
 
     def _add_pair(self) -> None:
-        local = filedialog.askdirectory(title="选择要同步的本地文件夹", parent=self.root)
-        if not local:
-            return
+        """双入口选择器：先问从哪一侧开始，然后各自走对应的浏览流程。"""
+        win = ctk.CTkToplevel(self.root)
+        win.title("添加同步文件夹")
+        win.geometry("520x300")
+        win.configure(fg_color=BG)
+        win.resizable(False, False)
+        win.transient(self.root.winfo_toplevel())
+        win.grab_set()
+        win.lift()
+        from .branding import polish_window
 
+        polish_window(win)
+
+        ctk.CTkLabel(win, text="想从哪一侧开始？", font=FONT_TITLE, text_color=TEXT,
+                     fg_color="transparent").pack(pady=(26, 2))
+        ctk.CTkLabel(win, text="无论从哪边开始，建立后都是双向自动同步",
+                     font=FONT_DIM, text_color=TEXT_DIM,
+                     fg_color="transparent").pack(pady=(0, 16))
+
+        row = ctk.CTkFrame(win, fg_color="transparent")
+        row.pack(pady=4)
+
+        def card(parent, title, desc, command):
+            c = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=14,
+                             border_width=1, border_color=CARD_LINE, width=216, height=140)
+            c.pack(side="left", padx=10)
+            c.pack_propagate(False)
+            inner = ctk.CTkFrame(c, fg_color="transparent")
+            inner.pack(expand=True)
+            ctk.CTkLabel(inner, text=title, font=FONT_CARD, text_color=TEXT,
+                         fg_color="transparent").pack(pady=(0, 4))
+            ctk.CTkLabel(inner, text=desc, font=FONT_DIM, text_color=TEXT_DIM,
+                         fg_color="transparent", wraplength=190,
+                         justify="center").pack(padx=8)
+            for w in (c, inner):
+                w.bind("<Button-1>", lambda _e: command())
+            for child in inner.winfo_children():
+                child.bind("<Button-1>", lambda _e: command())
+
+        def pick_local():
+            win.destroy()
+            self._add_from_local()
+
+        def pick_nas():
+            win.destroy()
+            self._add_from_nas()
+
+        card(row, "☁ → 本机", "选择 NAS 上的文件夹\n备份/同步到本地", pick_nas)
+        card(row, "本机 → ☁", "选择本地的文件夹\n上传/同步到 NAS", pick_local)
+
+        ctk.CTkButton(win, text="取消", width=100, height=32, corner_radius=8,
+                      fg_color="transparent", hover_color=SURFACE_3, border_width=1,
+                      border_color=CARD_LINE, text_color=TEXT_DIM, font=FONT,
+                      command=win.destroy).pack(pady=(14, 18))
+
+    def _connect_client(self, ok_cb, err_cb) -> None:
+        """连接 WebDAV（后台线程），成功回调 client。"""
         cfg = self._collect()
         if not cfg.webdav.url:
             messagebox.showwarning(
                 "还没配置 NAS", "请先填写 NAS 连接（服务器地址），才能浏览远端目录",
-                parent=self.root,
-            )
+                parent=self.root)
             return
-
-        from .remote_picker import RemoteBrowserDialog
         from .webdav import connect_with_fallback
 
         self.lbl_conn_status.configure(text="正在连接 NAS…", text_color=TEXT_DIM)
@@ -360,16 +410,54 @@ class SettingsWindow:
 
             def good():
                 self.lbl_conn_status.configure(text="")
-                dlg = RemoteBrowserDialog(self.root, client)
-                if dlg.result is None:
-                    return
-                remote = "/" + dlg.result if dlg.result else "/"
-                self.pairs.append(SyncPair(local_path=local, remote_path=remote, enabled=True))
-                self._rebuild_pairs()
+                ok_cb(client)
 
             self.root.after(0, good)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _add_from_local(self) -> None:
+        """入口一：本地 → NAS（选本地目录，再选 NAS 目标）。"""
+        local = filedialog.askdirectory(title="选择要同步的本地文件夹", parent=self.root)
+        if not local:
+            return
+
+        def got_client(client):
+            from .remote_picker import RemoteBrowserDialog
+
+            dlg = RemoteBrowserDialog(self.root, client)
+            if dlg.result is None:
+                return
+            remote = "/" + dlg.result if dlg.result else "/"
+            self.pairs.append(SyncPair(local_path=local, remote_path=remote, enabled=True))
+            self._rebuild_pairs()
+
+        self._connect_client(got_client, None)
+
+    def _add_from_nas(self) -> None:
+        """入口二：NAS → 本地（选 NAS 目录，再定本地存放位置）。"""
+        def got_client(client):
+            from .remote_picker import RemoteBrowserDialog
+
+            dlg = RemoteBrowserDialog(self.root, client)
+            if dlg.result is None:
+                return
+            remote = "/" + dlg.result if dlg.result else "/"
+            name = remote.strip("/").rsplit("/", 1)[-1] or "NAS同步"
+            parent = filedialog.askdirectory(
+                title="选择本地存放位置（将以该文件夹名建立子目录）", parent=self.root)
+            if not parent:
+                return
+            local = str(Path(parent) / name)
+            try:
+                Path(local).mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                messagebox.showerror("创建失败", f"无法建立本地目录：{e}", parent=self.root)
+                return
+            self.pairs.append(SyncPair(local_path=local, remote_path=remote, enabled=True))
+            self._rebuild_pairs()
+
+        self._connect_client(got_client, None)
 
     # ================= 表单往返 =================
 
