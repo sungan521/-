@@ -1,0 +1,21 @@
+# 方案 A：Tailscale —— NAS 加入私有网络，设备直连，永不漂移
+# 用法：.env 里放 TS_AUTHKEY=tskey-auth-xxx，然后 docker compose up -d
+services:
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: nas-tailscale
+    hostname: nas                     # MagicDNS 里的名字，可改
+    network_mode: host                # 直接共享 NAS 网络 → tailnet IP:5000 = NAS:5000
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=false
+      - TS_EXTRA_ARGS=--advertise-exit-node=false
+    volumes:
+      - ./tailscale-state:/var/lib/tailscale   # 状态持久化，升级容器不丢身份
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    restart: unless-stopped

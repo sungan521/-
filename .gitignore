@@ -1,0 +1,32 @@
+# --- 运行/构建产物 ---
+.venv/
+dist/
+build/
+release/
+*.spec
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# --- 运行时数据/日志 ---
+*.log
+
+# --- 密钥（严禁入库）---
+deploy/.env
+
+# --- 调试截图/临时产物 ---
+generated-*.png
+probe_*.png
+*_preview.png
+anim_*.png
+ui_preview.png
+home_preview.png
+
+# --- 系统文件 ---
+.DS_Store
+Thumbs.db
+
+# --- 白名单：图标/版本信息的生成源（非产物） ---
+!build/make_icon.py
+!build/prep_icon.py
+!build/version_info.txt

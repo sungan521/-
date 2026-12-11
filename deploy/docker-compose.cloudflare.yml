@@ -1,0 +1,12 @@
+# 方案 B：Cloudflare Tunnel —— 固定公网域名 + 真证书，免端口映射
+# 用法：.env 里放 CF_TUNNEL_TOKEN=eyJhIjoi...（Zero Trust 控制台创建隧道得到）
+#       并在控制台给隧道配 Public Hostname：nas.xyzs.ink → https://127.0.0.1:5000（No TLS Verify）
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: nas-tunnel
+    network_mode: host                # 直接访问 NAS 的 5000 端口
+    command: tunnel run
+    environment:
+      - TUNNEL_TOKEN=${CF_TUNNEL_TOKEN}
+    restart: unless-stopped

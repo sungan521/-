@@ -1,0 +1,364 @@
+"""极简 WebDAV 客户端，只实现同步需要的几个动词。
+
+PROPFIND Depth:1 逐层列目录（比 Depth:infinity 兼容性好，
+群晖/威联通/nginx-dav 都稳）。
+"""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from urllib.parse import quote, unquote, urljoin, urlparse
+
+import requests
+
+from .util import rel_key
+
+_NS = {"d": "DAV:"}
+_PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop>
+<d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getetag/>
+</d:prop></d:propfind>"""
+
+
+class WebDavError(RuntimeError):
+    pass
+
+
+def friendly_error(err: Exception | str) -> str:
+    """把底层网络异常翻译成人话。"""
+    s = str(err)
+    low = s.lower()
+    if "10060" in s or "timed out" in low or "timeout" in low:
+        return "连接 NAS 超时，请检查网络"
+    if "connection" in low or "failed to establish" in low or "10061" in s:
+        return "连不上 NAS，请检查网络或地址"
+    if "certificate" in low or "ssl" in low:
+        return "证书校验失败（自签证书请在高级设置中关闭校验）"
+    if "401" in s:
+        return "账号或密码错误"
+    return s[:80]
+
+
+def _is_ip_host(url: str) -> bool:
+    host = urlparse(url).hostname or ""
+    parts = host.split(".")
+    if len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+        return True
+    return ":" in host  # IPv6 字面量
+
+
+def connect_with_fallback(urls: list[str], username: str, password: str,
+                          verify_ssl: bool = True, prefer_url: str = "",
+                          meta_timeout: float = 10.0) -> tuple["WebDavClient", str]:
+    """按顺序尝试地址，返回第一个 ping 通的客户端和它使用的 URL。
+
+    prefer_url 是上次成功的地址（粘性优先），避免每次先撞死地址。
+    IP 直连地址（内网/100.x）自动跳过证书校验（自签）；域名地址按 verify_ssl 严格校验。
+    """
+    candidates = [u for u in urls if u]
+    if prefer_url in candidates:
+        candidates.remove(prefer_url)
+        candidates.insert(0, prefer_url)
+    errs: list[str] = []
+    for url in candidates:
+        verify = verify_ssl and not _is_ip_host(url)
+        client = WebDavClient(url, username, password,
+                              verify_ssl=verify, meta_timeout=meta_timeout)
+        try:
+            if client.ping():
+                return client, url
+        except WebDavError as e:
+            errs.append(f"{url}: {e}")
+    raise WebDavError(errs[0] if errs else "没有可用的 NAS 地址")
+
+
+@dataclass
+class RemoteEntry:
+    path: str          # 相对 WebDAV 根，正斜杠、无首尾斜杠；目录同规则
+    is_dir: bool
+    size: int
+    mtime: float       # 0 表示服务器没给
+    etag: str
+
+
+def _parse_last_modified(value: str) -> float:
+    if not value:
+        return 0.0
+    from email.utils import parsedate_to_datetime
+
+    try:
+        return parsedate_to_datetime(value).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+class WebDavClient:
+    def __init__(self, base_url: str, username: str = "", password: str = "",
+                 timeout: float = 60.0, verify_ssl: bool = True,
+                 meta_timeout: float = 15.0):
+        self.base_url = base_url.rstrip("/") + "/"
+        self.timeout = timeout            # 大文件传输
+        self.meta_timeout = meta_timeout  # 列目录/建目录等元操作，短超时快速失败
+        self.session = requests.Session()
+        self.session.verify = verify_ssl
+        if not verify_ssl:
+            import urllib3
+
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        if username or password:
+            self.session.auth = (username, password)
+        # WebDAV 根可能挂在子路径下（如 /pool0/data/家庭云盘/），
+        # href 解析时要把这段前缀剥掉，才能得到相对 key
+        self._base_path = urlparse(self.base_url).path or "/"
+        # 请求 URL 必须是纯 ASCII（含 Destination 头）：中文路径整体百分号编码。
+        # 只编码 rel 不编码 base 的话，MOVE 的 Destination 头会 UnicodeEncodeError。
+        parsed = urlparse(self.base_url)
+        self._origin = f"{parsed.scheme}://{parsed.netloc}"
+        self._base_quoted = quote(parsed.path or "/", safe="/")
+
+    # ---------- 基础 ----------
+
+    def _url(self, rel: str) -> str:
+        rel = rel.strip("/")
+        tail = quote(rel, safe="/") if rel else ""
+        return f"{self._origin}{self._base_quoted}{tail}"
+
+    def _href_to_rel(self, href: str) -> str | None:
+        """把服务器返回的 href 变成相对 WebDAV 根的 key。"""
+        href = unquote(href or "")
+        if not href:
+            return None
+        if "://" in href:
+            path = urlparse(href).path
+        elif href.startswith("/"):
+            path = href
+        else:
+            path = urlparse(urljoin(self.base_url, href)).path
+        base = self._base_path if self._base_path.endswith("/") else self._base_path + "/"
+        if path.startswith(base):
+            return rel_key(path[len(base):])
+        if rel_key(path) == rel_key(base):
+            return ""
+        return None
+
+    def _request(self, method: str, rel: str, meta: bool = True, **kw) -> requests.Response:
+        # meta 操作短超时快速失败，传输操作用长超时
+        read_timeout = self.meta_timeout if meta else self.timeout
+        timeout = (min(10.0, read_timeout), read_timeout)
+        try:
+            resp = self.session.request(method, self._url(rel), timeout=timeout, **kw)
+        except requests.RequestException as e:
+            raise WebDavError(friendly_error(e)) from e
+        return resp
+
+    def ping(self) -> bool:
+        resp = self._request("PROPFIND", "", data=_PROPFIND_BODY,
+                             headers={"Depth": "0"})
+        return resp.status_code in (207, 200)
+
+    # ---------- 列目录 ----------
+
+    def list_dir(self, rel: str) -> list[RemoteEntry]:
+        """列出 rel 目录下的直接子项（不含 rel 自身）。"""
+        resp = self._request(
+            "PROPFIND", rel, data=_PROPFIND_BODY, headers={"Depth": "1"}
+        )
+        if resp.status_code == 404:
+            return []
+        if resp.status_code != 207:
+            raise WebDavError(f"PROPFIND {rel} 失败: HTTP {resp.status_code}")
+
+        entries: list[RemoteEntry] = []
+        root = ET.fromstring(resp.content)
+        for resp_el in root.findall("d:response", _NS):
+            href_el = resp_el.find("d:href", _NS)
+            if href_el is None or not href_el.text:
+                continue
+            item_rel = self._href_to_rel(href_el.text)
+            if item_rel is None:
+                continue
+            parent_rel = rel_key(rel)
+            if item_rel == parent_rel:
+                continue  # 自身
+            if parent_rel and not item_rel.startswith(parent_rel + "/"):
+                continue
+            child = item_rel[len(parent_rel) + 1:] if parent_rel else item_rel
+            if not child or "/" in child:
+                continue  # 只要直接子项
+
+            prop = resp_el.find("d:propstat/d:prop", _NS)
+            if prop is None:
+                continue
+            is_dir = prop.find("d:resourcetype/d:collection", _NS) is not None
+            size_el = prop.find("d:getcontentlength", _NS)
+            lm_el = prop.find("d:getlastmodified", _NS)
+            etag_el = prop.find("d:getetag", _NS)
+            entries.append(RemoteEntry(
+                path=item_rel,
+                is_dir=is_dir,
+                size=int(size_el.text) if size_el is not None and size_el.text else 0,
+                mtime=_parse_last_modified(lm_el.text) if lm_el is not None and lm_el.text else 0.0,
+                etag=(etag_el.text or "").strip('"') if etag_el is not None else "",
+            ))
+        return entries
+
+    def walk(self, rel: str) -> tuple[dict[str, RemoteEntry], bool]:
+        """递归列出全部文件（按目录层级并行 PROPFIND，8 路并发）。
+
+        返回 (entries, 扫描是否完整)。任何子目录列取失败都标记不完整——
+        调用方应据此禁止删除传播。
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        out: dict[str, RemoteEntry] = {}
+        complete = True
+        base = rel.strip("/")
+        frontier = [base]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            while frontier:
+                futs = {pool.submit(self.list_dir, d): d for d in frontier}
+                frontier = []
+                for fut in futs:
+                    try:
+                        children = fut.result()
+                    except WebDavError:
+                        complete = False
+                        continue
+                    for e in children:
+                        name = e.path.rsplit("/", 1)[-1]
+                        if name.endswith(".part") or name.endswith(".nas-sync.tmp"):
+                            continue  # 同步器自己的临时文件不参与同步
+                        if e.is_dir:
+                            frontier.append(e.path)
+                        else:
+                            key = e.path[len(base) + 1:] if base else e.path
+                            out[key] = e
+        return out, complete
+
+    # ---------- 文件读写 ----------
+
+    def stat(self, rel: str) -> RemoteEntry | None:
+        """查询单个资源元信息（PROPFIND Depth:0），用于上传后核对真实 mtime/etag。"""
+        resp = self._request("PROPFIND", rel, data=_PROPFIND_BODY, headers={"Depth": "0"})
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 207:
+            raise WebDavError(f"查询失败 {rel}: HTTP {resp.status_code}")
+        root = ET.fromstring(resp.content)
+        for resp_el in root.findall("d:response", _NS):
+            href_el = resp_el.find("d:href", _NS)
+            if href_el is None or not href_el.text:
+                continue
+            item_rel = self._href_to_rel(href_el.text)
+            if item_rel != rel_key(rel):
+                continue
+            prop = resp_el.find("d:propstat/d:prop", _NS)
+            if prop is None:
+                continue
+            size_el = prop.find("d:getcontentlength", _NS)
+            lm_el = prop.find("d:getlastmodified", _NS)
+            etag_el = prop.find("d:getetag", _NS)
+            return RemoteEntry(
+                path=item_rel,
+                is_dir=prop.find("d:resourcetype/d:collection", _NS) is not None,
+                size=int(size_el.text) if size_el is not None and size_el.text else 0,
+                mtime=_parse_last_modified(lm_el.text) if lm_el is not None and lm_el.text else 0.0,
+                etag=(etag_el.text or "").strip('"') if etag_el is not None else "",
+            )
+        return None
+
+    def download(self, rel: str, dest_local_path, progress=None) -> None:
+        """下载文件；progress(done_bytes, total_bytes) 为字节级进度回调。"""
+        resp = self._request("GET", rel, stream=True, meta=False)
+        if resp.status_code == 404:
+            raise WebDavError(f"远端不存在: {rel}")
+        if resp.status_code != 200:
+            raise WebDavError(f"下载失败 {rel}: HTTP {resp.status_code}")
+        dest_local_path.parent.mkdir(parents=True, exist_ok=True)
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        tmp = dest_local_path.with_suffix(dest_local_path.suffix + ".part")
+        with tmp.open("wb") as f:
+            for chunk in resp.iter_content(chunk_size=1024 * 256):
+                f.write(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+        tmp.replace(dest_local_path)
+
+    def upload(self, rel: str, local_path, progress=None) -> str:
+        """上传文件，返回 etag；progress(done_bytes, total_bytes) 为字节级进度回调。"""
+        self.ensure_dir(str(PathOf(rel).parent))
+        total = local_path.stat().st_size if hasattr(local_path, "stat") else 0
+
+        data = open(local_path, "rb")
+        if progress:
+            data = _ProgressReader(data, total, progress)
+        try:
+            resp = self._request("PUT", rel, data=data, meta=False)
+        finally:
+            data.close()
+        if resp.status_code not in (200, 201, 204):
+            raise WebDavError(f"上传失败 {rel}: HTTP {resp.status_code}")
+        return (resp.headers.get("ETag") or "").strip('"')
+
+    def delete(self, rel: str) -> None:
+        resp = self._request("DELETE", rel)
+        if resp.status_code not in (200, 204, 404):
+            raise WebDavError(f"删除失败 {rel}: HTTP {resp.status_code}")
+
+    def ensure_dir(self, rel: str) -> None:
+        """逐级 MKCOL（已存在返回 405 也无所谓）。"""
+        rel = rel.strip("/")
+        if not rel or rel == ".":
+            return
+        parts = [p for p in rel.split("/") if p and p != "."]
+        cur = ""
+        for part in parts:
+            cur = f"{cur}/{part}" if cur else part
+            resp = self._request("MKCOL", cur)
+            if resp.status_code not in (200, 201, 204, 405, 301):
+                raise WebDavError(f"建目录失败 {cur}: HTTP {resp.status_code}")
+
+    def move(self, src_rel: str, dst_rel: str) -> None:
+        self.ensure_dir(str(PathOf(dst_rel).parent))
+        resp = self._request(
+            "MOVE", src_rel,
+            headers={"Destination": self._url(dst_rel), "Overwrite": "T"},
+        )
+        if resp.status_code not in (201, 204):
+            raise WebDavError(f"移动失败 {src_rel} -> {dst_rel}: HTTP {resp.status_code}")
+
+
+class _ProgressReader:
+    """包一层文件对象，读到哪儿就把字节进度报到哪儿。
+
+    必须实现 __len__：requests 靠它推算 Content-Length。
+    没有长度的话请求会变成畸形（服务端等不到请求体结束 → 挂死）。
+    """
+
+    def __init__(self, fp, total: int, callback):
+        self._fp = fp
+        self._total = total
+        self._cb = callback
+        self._done = 0
+
+    def __len__(self) -> int:
+        return self._total
+
+    def read(self, n: int = -1) -> bytes:
+        chunk = self._fp.read(n)
+        self._done += len(chunk)
+        if chunk:
+            self._cb(self._done, self._total)
+        return chunk
+
+    def close(self) -> None:
+        self._fp.close()
+
+
+def PathOf(rel: str):
+    from pathlib import PurePosixPath
+
+    return PurePosixPath(rel.strip("/") or ".")

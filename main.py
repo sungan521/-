@@ -1,0 +1,422 @@
+"""NAS 同步助手：托盘常驻，后台循环把本地文件夹和 NAS(WebDAV) 双向同步。
+
+用法:
+    python main.py            # 启动托盘 + 后台同步
+    python main.py --once     # 只跑一轮同步然后退出（调试用）
+    python main.py --settings # 直接打开设置窗口
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+from nassync.config import app_data_dir, load_config, state_db_path
+from nassync.engine import SyncEngine, SyncReport, pair_id_of
+from nassync.state import StateDB
+from nassync.webdav import WebDavClient, WebDavError, connect_with_fallback
+
+log = logging.getLogger("nassync")
+
+_MUTEX_NAME = "Local\\NasSyncSingleInstance"
+_SHOW_EVENT_NAME = "Local\\NasSyncShowWindow"
+_win_handles: list = []  # 防止句柄被 GC
+
+
+def _acquire_single_instance() -> bool:
+    """全局唯一实例；重复启动返回 False。"""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    mutex = k32.CreateMutexW(None, False, _MUTEX_NAME)
+    _win_handles.append(mutex)
+    if k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        ev = k32.OpenEventW(0x0002, False, _SHOW_EVENT_NAME)  # EVENT_MODIFY_STATE
+        if ev:
+            k32.SetEvent(ev)   # 唤起已有实例的主窗口
+            k32.CloseHandle(ev)
+        return False
+    return True
+
+
+def _watch_show_event(service, home) -> None:
+    """监听「唤起主窗口」事件（第二次启动时触发）。"""
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    ev = k32.CreateEventW(None, False, False, _SHOW_EVENT_NAME)  # 自动重置
+    _win_handles.append(ev)
+    while not service.stop_event.wait(1.0):
+        if k32.WaitForSingleObject(ev, 500) == 0:  # WAIT_OBJECT_0
+            home.show_threadsafe()
+
+
+def _write_reports(reports: list[SyncReport]) -> str:
+    """写同步记录 + 过长文件名清单，返回清单路径（无跳过时返回空串）。"""
+    from nassync.config import app_data_dir
+
+    base = app_data_dir()
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    # ① 逐轮追加的同步记录
+    with (base / "同步记录.log").open("a", encoding="utf-8") as f:
+        for r in reports:
+            f.write(f"[{stamp}] {r.pair_id.split('|')[0]}  {r.summary()}\n")
+
+    # ② 过长文件名清单（每轮重写，始终是最新全量）
+    skipped = [(a.relpath, a.detail) for r in reports for a in r.actions if a.kind == "skipped"]
+    if not skipped:
+        return ""
+    reports_dir = base / "reports"
+    reports_dir.mkdir(exist_ok=True)
+    path = reports_dir / "过长文件名清单.txt"
+    lines = [
+        f"NAS 同步助手 - 无法同步的文件清单",
+        f"生成时间：{stamp}",
+        f"原因：文件名超出 NAS 文件系统 255 字节限制（UTF-8 中文约 83 个汉字）",
+        f"处理建议：把下列文件改短文件名后，下一轮会自动同步",
+        "",
+    ]
+    for rel, detail in sorted(skipped):
+        name_bytes = len(rel.rsplit("/", 1)[-1].encode("utf-8"))
+        lines.append(f"{rel}    （文件名 {name_bytes} 字节）")
+    lines.append("")
+    lines.append(f"共 {len(skipped)} 个文件")
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return str(path)
+
+
+def _summarize(reports: list[SyncReport]) -> str:
+    ups = downs = dels = confs = skipped = 0
+    for r in reports:
+        for a in r.actions:
+            if a.kind == "upload":
+                ups += 1
+            elif a.kind == "download":
+                downs += 1
+            elif a.kind in ("delete_local", "delete_remote"):
+                dels += 1
+            elif a.kind == "conflict":
+                confs += 1
+            elif a.kind == "skipped":
+                skipped += 1
+    if not (ups or downs or dels or confs or skipped):
+        return "所有文件都是最新的"
+    parts = [f"↑上传 {ups}"] if ups else []
+    if downs:
+        parts.append(f"↓下载 {downs}")
+    if dels:
+        parts.append(f"删除 {dels}")
+    if confs:
+        parts.append(f"冲突留档 {confs}")
+    if skipped:
+        parts.append(f"跳过 {skipped}（名字过长）")
+    return "本轮同步：" + " · ".join(parts)
+
+
+def setup_logging() -> None:
+    logfile = app_data_dir() / "nas-sync.log"
+    handlers: list[logging.Handler] = [logging.FileHandler(logfile, encoding="utf-8")]
+    if sys.stdout is not None:  # pythonw / 无控制台模式下 stdout 为 None
+        handlers.append(logging.StreamHandler(sys.stdout))
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=handlers,
+    )
+
+    def _thread_excepthook(args) -> None:
+        # 任何线程的未捕获异常都进日志（无控制台时 stderr 是黑洞）
+        log.error("线程 %s 崩溃:\n%s", args.thread.name,
+                  "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+
+    threading.excepthook = _thread_excepthook
+
+
+class SyncService:
+    """后台同步循环 + 运行状态，托盘、主界面、GUI 都通过它操作。"""
+
+    def __init__(self):
+        self.cfg = load_config()
+        self.db = StateDB(state_db_path())
+        self.paused = False
+        self.stop_event = threading.Event()
+        self.last_status = "就绪"
+        self.last_error = ""
+        self.phase = "idle"        # idle / syncing / paused / error / empty
+        self.current_file = ""
+        self.progress = -1.0
+        self.last_summary = ""
+        self.last_skipped: list[tuple[str, str, str]] = []  # (local_root, rel, 原因)
+        self._wake = threading.Event()
+        self._lock = threading.Lock()
+        self._last_good_url = ""   # 粘性：上次成功的地址优先
+        self.tray = None  # 由 main 注入
+        from nassync.watcher import LocalWatcher
+
+        self.watcher = LocalWatcher()
+
+    # ---------- 循环 ----------
+
+    def run_loop(self) -> None:
+        full_interval = max(60, self.cfg.interval_seconds)
+        log.info("同步循环启动：全量扫描间隔 %ss + 本地事件驱动快路径", full_interval)
+        self._start_watcher()
+        last_full = 0.0
+        first = True
+        while not self.stop_event.is_set():
+            try:
+                if self.paused:
+                    self.phase = "paused"
+                else:
+                    now = time.time()
+                    if first or (now - last_full) >= full_interval:
+                        self.sync_all()
+                        last_full = time.time()
+                        first = False
+                    else:
+                        dirty = self.watcher.drain()
+                        if dirty:
+                            self.sync_dirty(dirty)
+            except Exception:
+                # 同步线程绝不能无声死亡：记全栈、恢复状态、下轮继续
+                log.exception("同步轮次发生未预期异常（已恢复，下轮继续）")
+                self.phase = "error"
+                self.last_error = "同步出现内部错误，详见日志"
+                self.current_file = ""
+            # 可被「立即同步」或文件事件提前唤醒；事件聚合期用短间隔快取
+            remaining = max(5.0, full_interval - (time.time() - last_full))
+            wait = 3.0 if self.watcher.pending() else min(30.0, remaining)
+            self._wake.wait(timeout=wait)
+            self._wake.clear()
+        log.info("同步循环退出")
+
+    def _start_watcher(self) -> None:
+        cfg = load_config()
+        pairs = [(pair_id_of(p), p.local_path) for p in cfg.pairs if p.enabled and p.local_path]
+        self.watcher.start(pairs, on_dirty=self._wake.set)
+
+    def sync_dirty(self, dirty: dict[str, set[str]]) -> None:
+        """事件驱动快路径：只同步变化的文件，不全盘扫描。"""
+        with self._lock:
+            cfg = load_config()
+            self.cfg = cfg
+            try:
+                client, used = connect_with_fallback(
+                    [cfg.webdav.url, cfg.webdav.url_backup],
+                    cfg.webdav.username, cfg.webdav.password,
+                    verify_ssl=cfg.webdav.verify_ssl, prefer_url=self._last_good_url,
+                )
+                self._last_good_url = used
+                engine = SyncEngine(client, self.db)
+            except WebDavError as e:
+                self._set_status(f"连接失败: {e}")
+                return
+            self.phase = "syncing"
+            for pair in cfg.pairs:
+                pid = pair_id_of(pair)
+                rels = dirty.get(pid)
+                if not rels or not pair.enabled:
+                    continue
+                rep = engine.sync_pair(pair, progress_cb=self._on_file_progress, only=rels)
+                if rep.actions:
+                    log.info("[快路径 %s] %s", Path(pair.local_path).name, rep.summary())
+            self.current_file = ""
+            self.phase = "idle"
+            self._set_status(time.strftime("已同步 %H:%M:%S"))
+
+    def sync_all(self) -> None:
+        with self._lock:
+            cfg = load_config()
+            self.cfg = cfg
+            if not cfg.webdav.url:
+                self.phase = "empty"
+                self._set_status("未配置 NAS 连接")
+                return
+            try:
+                client, used_url = connect_with_fallback(
+                    [cfg.webdav.url, cfg.webdav.url_backup],
+                    cfg.webdav.username, cfg.webdav.password,
+                    verify_ssl=cfg.webdav.verify_ssl,
+                    prefer_url=self._last_good_url,
+                )
+                self._last_good_url = used_url
+                engine = SyncEngine(client, self.db)
+            except WebDavError as e:
+                self.phase = "error"
+                self.last_error = str(e)
+                self._set_status(f"连接失败: {e}")
+                return
+
+            reports: list[SyncReport] = []
+            active = [p for p in cfg.pairs if p.enabled and p.local_path]
+            if not active:
+                self.phase = "empty"
+                self._set_status("没有启用的同步文件夹")
+                return
+
+            self.phase = "syncing"
+            done_pairs = 0
+            pair_root = {}
+            for pair in active:
+                pair_root[pair_id_of(pair)] = pair.local_path
+                self._set_status(f"同步中: {Path(pair.local_path).name}")
+                rep = engine.sync_pair(pair, progress_cb=self._on_file_progress)
+                reports.append(rep)
+                done_pairs += 1
+                self.progress = done_pairs / len(active) if active else -1
+                log.info("[%s] %s", pair.local_path, rep.summary())
+
+            self.current_file = ""
+            self.progress = -1.0
+            self.last_skipped = [
+                (pair_root.get(r.pair_id, ""), a.relpath, a.detail)
+                for r in reports for a in r.actions if a.kind == "skipped"
+            ]
+            report_path = _write_reports(reports)
+            self.last_summary = _summarize(reports)
+            if report_path:
+                self.last_summary += " · 清单已生成"
+            bad = [r for r in reports if r.error]
+            if bad:
+                self.phase = "error"
+                self.last_error = bad[0].error or ""
+                self._set_status(f"同步失败: {bad[0].error[:40]}")
+            else:
+                self.phase = "idle"
+                self.last_error = ""
+                self._set_status(time.strftime("已同步 %H:%M:%S"))
+
+    def _on_file_progress(self, rel: str, index: int, total: int,
+                          kind: str, frac: float = 1.0) -> None:
+        verb = {
+            "upload": "↑ 上传",
+            "download": "↓ 下载",
+            "delete_local": "↓ 移入回收站",
+            "delete_remote": "↑ 删除远端",
+            "conflict": "◆ 处理冲突",
+            "skipped": "⊘ 跳过",
+        }.get(kind)
+        if verb:
+            short = rel if len(rel) < 30 else "…" + rel[-29:]
+            self.current_file = f"{verb}  {short}"
+        if total:
+            self.progress = (index + max(0.0, min(1.0, frac))) / total
+
+    def sync_now(self) -> None:
+        self._wake.set()
+
+    def toggle_pause(self) -> None:
+        self.paused = not self.paused
+        self.phase = "paused" if self.paused else "idle"
+        self._set_status("已暂停" if self.paused else "已恢复")
+
+    def _set_status(self, text: str) -> None:
+        self.last_status = text
+        if self.tray:
+            self.tray.set_status(text)
+
+    def shutdown(self) -> None:
+        self.stop_event.set()
+        self._wake.set()
+        try:
+            self.watcher.stop()
+        except Exception:
+            pass
+        self.db.close()
+
+
+def open_first_sync_folder() -> None:
+    cfg = load_config()
+    for p in cfg.pairs:
+        if p.local_path and os.path.isdir(p.local_path):
+            if sys.platform == "win32":
+                os.startfile(p.local_path)  # noqa: S606
+            else:
+                subprocess.Popen(["xdg-open", p.local_path])
+            return
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="NAS 同步助手")
+    parser.add_argument("--once", action="store_true", help="只同步一轮后退出")
+    parser.add_argument("--settings", action="store_true", help="打开设置窗口后退出")
+    args = parser.parse_args()
+
+    setup_logging()
+
+    if not _acquire_single_instance():
+        log.info("已有实例在运行，唤起其主窗口后退出")
+        return 0
+
+    if args.settings:
+        from nassync.gui import SettingsWindow
+
+        SettingsWindow().run()
+        return 0
+
+    service = SyncService()
+
+    if args.once:
+        service.sync_all()
+        service.shutdown()
+        return 0
+
+    # ---- 主界面 + 托盘常驻 ----
+    from nassync.home import HomeWindow
+    from nassync.tray import TrayIcon
+
+    def open_settings():
+        from nassync.gui import SettingsWindow
+
+        SettingsWindow(on_saved=lambda _cfg: None, master=home.root).run()
+
+    home = HomeWindow(service, on_settings=open_settings)
+
+    threading.Thread(target=_watch_show_event, args=(service, home), daemon=True).start()
+
+    def on_exit():
+        service.shutdown()
+        home.destroy_threadsafe()
+
+    def open_net_panel():
+        from nassync.netpanel import NetPanel
+
+        NetPanel.open(home.root, nas_hint="nas")
+
+    tray = TrayIcon(
+        on_show=home.show_threadsafe,
+        on_settings=lambda: home.root.after(0, open_settings),
+        on_net=lambda: home.root.after(0, open_net_panel),
+        on_sync_now=service.sync_now,
+        on_toggle_pause=service.toggle_pause,
+        on_open_folder=open_first_sync_folder,
+        on_exit=on_exit,
+    )
+    service.tray = tray
+
+    threading.Thread(target=service.run_loop, daemon=True).start()
+    threading.Thread(target=tray.run, daemon=True).start()
+    log.info("主界面启动")
+    home.run()
+    service.shutdown()
+    try:
+        tray.stop()
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
