@@ -14,6 +14,9 @@ __pycache__/
 # --- 密钥（严禁入库）---
 deploy/.env
 
+# --- 含密码的本地备忘（严禁入库） ---
+重要备忘.md
+
 # --- 调试截图/临时产物 ---
 generated-*.png
 probe_*.png
