@@ -114,6 +114,8 @@ class AppConfig:
     webdav: WebDavConfig = field(default_factory=WebDavConfig)
     pairs: list[SyncPair] = field(default_factory=list)
     interval_seconds: int = 300   # 全量扫描间隔；本地改动走事件驱动实时同步
+    ts_authkey: str = ""          # 内置组网的 Auth Key（免登录）
+    ts_proxy: str = ""            # 内置组网控制通道代理，如 http://127.0.0.1:7897
     autostart: bool = False
 
     def to_json(self) -> dict:
@@ -122,6 +124,8 @@ class AppConfig:
             "pairs": [p.to_json() for p in self.pairs],
             "interval_seconds": self.interval_seconds,
             "autostart": self.autostart,
+            "ts_authkey": self.ts_authkey,
+            "ts_proxy": self.ts_proxy,
         }
 
     @classmethod
@@ -131,6 +135,8 @@ class AppConfig:
             pairs=[SyncPair.from_json(p) for p in d.get("pairs") or []],
             interval_seconds=int(d.get("interval_seconds") or 60),
             autostart=bool(d.get("autostart", False)),
+            ts_authkey=d.get("ts_authkey") or "",
+            ts_proxy=d.get("ts_proxy") or "",
         )
 
 

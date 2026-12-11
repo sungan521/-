@@ -364,6 +364,12 @@ class HomeWindow:
         self.root.overrideredirect(True)
         self.root.lift()
         self.root.focus_force()
+        try:
+            from .transitions import fade_in
+
+            fade_in(self.root, 200)
+        except Exception:
+            pass
 
     def show_threadsafe(self) -> None:
         """托盘线程调用：投递回主线程。"""

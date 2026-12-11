@@ -166,12 +166,14 @@ class SyncService:
         from nassync.watcher import LocalWatcher
 
         self.watcher = LocalWatcher()
+        self.tsnet = None   # EmbeddedTailscale 实例（run_loop 里启动）
 
     # ---------- 循环 ----------
 
     def run_loop(self) -> None:
         full_interval = max(60, self.cfg.interval_seconds)
         log.info("同步循环启动：全量扫描间隔 %ss + 本地事件驱动快路径", full_interval)
+        self._start_tsnet()
         self._start_watcher()
         last_full = 0.0
         first = True
@@ -202,6 +204,32 @@ class SyncService:
             self._wake.clear()
         log.info("同步循环退出")
 
+    def _start_tsnet(self) -> None:
+        """启动组网：优先系统 Tailscale，否则用内置的（用户零安装）。"""
+        try:
+            import socket as _socket
+
+            from nassync.tailscale_embedded import EmbeddedTailscale
+
+            cfg = load_config()
+            self.tsnet = EmbeddedTailscale(
+                appdata_dir(), authkey=cfg.ts_authkey,
+                hostname=_socket.gethostname().lower(), proxy=cfg.ts_proxy)
+            self.tsnet.start()
+        except Exception:
+            log.exception("组网启动失败（不影响内网同步）")
+
+    def ts_status(self) -> tuple[str, bool, str]:
+        """给 UI 用：(模式描述, 是否连接, 详情)。"""
+        if self.tsnet is None:
+            return ("组网未启动", False, "")
+        mode = {"system": "系统模式", "embedded": "内置模式"}.get(self.tsnet.mode, "不可用")
+        try:
+            text, ok = self.tsnet.status_text()
+        except Exception:
+            text, ok = "未知", False
+        return (f"{mode} · {text}", ok, self.tsnet.mode)
+
     def _start_watcher(self) -> None:
         cfg = load_config()
         pairs = [(pair_id_of(p), p.local_path) for p in cfg.pairs if p.enabled and p.local_path]
@@ -217,6 +245,7 @@ class SyncService:
                     [cfg.webdav.url, cfg.webdav.url_backup],
                     cfg.webdav.username, cfg.webdav.password,
                     verify_ssl=cfg.webdav.verify_ssl, prefer_url=self._last_good_url,
+                    socks=self.tsnet.socks_proxy if self.tsnet else "",
                 )
                 self._last_good_url = used
                 engine = SyncEngine(client, self.db)
@@ -250,6 +279,7 @@ class SyncService:
                     cfg.webdav.username, cfg.webdav.password,
                     verify_ssl=cfg.webdav.verify_ssl,
                     prefer_url=self._last_good_url,
+                    socks=self.tsnet.socks_proxy if self.tsnet else "",
                 )
                 self._last_good_url = used_url
                 engine = SyncEngine(client, self.db)
@@ -332,6 +362,11 @@ class SyncService:
         self._wake.set()
         try:
             self.watcher.stop()
+        except Exception:
+            pass
+        try:
+            if self.tsnet is not None:
+                self.tsnet.stop()
         except Exception:
             pass
         self.db.close()

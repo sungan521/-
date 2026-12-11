@@ -19,9 +19,9 @@ from .webdav import WebDavClient, WebDavError
 
 # ---- 视觉规范（统一取自 theme 设计令牌） ----
 from .theme import (  # noqa: E402
-    ACCENT, ACCENT_HOVER, ACCENT_INK, BG, DANGER, DANGER_HOVER,
-    BORDER as CARD_LINE, SURFACE as CARD, SURFACE_2 as ROW,
-    TEXT, TEXT_2 as TEXT_DIM, RADIUS_LG,
+    ACCENT, ACCENT_HOVER, ACCENT_INK, ACCENT_SOFT, BG, DANGER, DANGER_HOVER,
+    BORDER as CARD_LINE, SURFACE as CARD, SURFACE_2 as ROW, SURFACE_3,
+    TEXT, TEXT_2 as TEXT_DIM, RADIUS_LG, RADIUS_PILL,
 )
 
 INTERVAL_PRESETS = [("1 分钟", 60), ("3 分钟", 180), ("5 分钟", 300), ("15 分钟", 900)]
@@ -76,7 +76,22 @@ class SettingsWindow:
                      font=FONT_DIM, text_color=TEXT_DIM, fg_color="transparent").pack(anchor="w", pady=(2, 0))
 
         # ---- 卡片 1：NAS 连接 ----
-        conn = self._card(outer, 1, "NAS 连接", "支持 WebDAV 的 NAS / 私有云；主备地址自动切换")
+        # ---- 分段标签（清晰的三段式布局） ----
+        tab_bar = ctk.CTkFrame(outer, fg_color=CARD, corner_radius=RADIUS_PILL,
+                               border_width=1, border_color=CARD_LINE)
+        tab_bar.grid(row=1, column=0, sticky="w", padx=28, pady=(6, 2))
+        self._tab_active = "pairs"
+        self._tab_buttons: dict[str, ctk.CTkButton] = {}
+        for key, label in (("pairs", "同步文件夹"), ("conn", "NAS 连接"), ("adv", "高级")):
+            btn = ctk.CTkButton(
+                tab_bar, text=label, width=110, height=32, corner_radius=RADIUS_PILL,
+                fg_color="transparent", hover_color=SURFACE_3, text_color=TEXT_DIM,
+                font=FONT, command=lambda k=key: self._show_tab(k),
+            )
+            btn.pack(side="left", padx=4, pady=4)
+            self._tab_buttons[key] = btn
+
+        conn = self._card(outer, 2, "NAS 连接", "支持 WebDAV 的 NAS / 私有云；主备地址自动切换")
         conn.grid_columnconfigure(1, weight=1)
 
         self.var_url = ctk.StringVar()
@@ -84,6 +99,8 @@ class SettingsWindow:
         self.var_user = ctk.StringVar()
         self.var_pass = ctk.StringVar()
         self.var_verify_ssl = ctk.BooleanVar(value=True)
+        self.var_ts_authkey = ctk.StringVar()
+        self.var_ts_proxy = ctk.StringVar()
 
         self._form_row(conn, 2, "服务器地址", self.var_url, placeholder="https://nas.example.com:5000/dav")
         self._form_row(conn, 3, "用户名", self.var_user)
@@ -102,7 +119,7 @@ class SettingsWindow:
         ).pack(side="left")
 
         # ---- 卡片 2：同步文件夹 ----
-        pairs_card = self._card(outer, 2, "同步文件夹", "双向同步；删除的文件进回收站可找回")
+        pairs_card = self._card(outer, 3, "同步文件夹", "双向同步；删除的文件进回收站可找回")
         pairs_card.grid_columnconfigure(0, weight=1)
 
         self.pairs_box = ctk.CTkScrollableFrame(
@@ -122,7 +139,7 @@ class SettingsWindow:
         ).pack(side="left")
 
         # ---- 高级设置（默认折叠） ----
-        adv_card = self._card(outer, 3, "")
+        adv_card = self._card(outer, 4, "")
         head = ctk.CTkFrame(adv_card, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", padx=8, pady=(10, 2))
         adv_card.grid_columnconfigure(0, weight=1)
@@ -155,6 +172,26 @@ class SettingsWindow:
 
         ctk.CTkLabel(self.adv_body, text="全量扫描间隔", font=FONT, text_color=TEXT_DIM,
                      fg_color="transparent").grid(row=2, column=0, sticky="w", padx=12, pady=12)
+
+        ctk.CTkLabel(self.adv_body, text="组网 Auth Key", font=FONT, text_color=TEXT_DIM,
+                     fg_color="transparent").grid(row=3, column=0, sticky="w", padx=12, pady=6)
+        ctk.CTkEntry(
+            self.adv_body, textvariable=self.var_ts_authkey, show="*", height=32,
+            corner_radius=8, fg_color="#1B1D1F", border_color="#3A4044",
+            border_width=1, text_color=TEXT, font=FONT_DIM,
+            placeholder_text="内置组网免登录密钥（tskey-auth-…，可留空）",
+            placeholder_text_color="#5C666B",
+        ).grid(row=3, column=1, columnspan=2, sticky="ew", padx=12, pady=6)
+
+        ctk.CTkLabel(self.adv_body, text="组网代理", font=FONT, text_color=TEXT_DIM,
+                     fg_color="transparent").grid(row=4, column=0, sticky="w", padx=12, pady=(6, 14))
+        ctk.CTkEntry(
+            self.adv_body, textvariable=self.var_ts_proxy, height=32,
+            corner_radius=8, fg_color="#1B1D1F", border_color="#3A4044",
+            border_width=1, text_color=TEXT, font=FONT_DIM,
+            placeholder_text="如 http://127.0.0.1:7897（内置组网控制通道用，可留空）",
+            placeholder_text_color="#5C666B",
+        ).grid(row=4, column=1, columnspan=2, sticky="ew", padx=12, pady=(6, 14))
         self.var_interval = ctk.StringVar(value="5 分钟")
         self.menu_interval = ctk.CTkOptionMenu(
             self.adv_body, values=[label for label, _ in INTERVAL_PRESETS],
@@ -174,7 +211,7 @@ class SettingsWindow:
 
         # ---- 底部操作栏 ----
         bar = ctk.CTkFrame(outer, fg_color="transparent")
-        bar.grid(row=4, column=0, sticky="ew", padx=28, pady=(10, 24))
+        bar.grid(row=5, column=0, sticky="ew", padx=28, pady=(10, 24))
         self.lbl_save_status = ctk.CTkLabel(bar, text="", font=FONT_DIM,
                                             text_color=ACCENT, fg_color="transparent")
         self.lbl_save_status.pack(side="left")
@@ -182,6 +219,10 @@ class SettingsWindow:
 
         GradientButton(bar, "保 存", width=132, height=42,
                        command=self._save).pack(side="right", padx=(10, 0))
+
+        # 标签体系：注册卡片并显示默认页
+        self._tab_cards = {"conn": conn, "pairs": pairs_card, "adv": adv_card}
+        self._show_tab("pairs")
         ctk.CTkButton(
             bar, text="取消", width=100, height=38, corner_radius=10,
             fg_color="transparent", hover_color="#33393D", border_width=1,
@@ -210,6 +251,23 @@ class SettingsWindow:
             self.adv_body.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 8))
             self.btn_adv.configure(text="高级设置   ▴")
             self.var_adv_open.set(True)
+
+    def _show_tab(self, key: str) -> None:
+        """分段标签切换：一次只显示一张卡片，布局清爽。"""
+        self._tab_active = key
+        for k, btn in self._tab_buttons.items():
+            active = (k == key)
+            btn.configure(
+                fg_color=ACCENT_SOFT if active else "transparent",
+                text_color=ACCENT if active else TEXT_DIM,
+            )
+        for k, card in self._tab_cards.items():
+            if k == key:
+                card.grid()
+            else:
+                card.grid_remove()
+        if key == "adv" and not self.var_adv_open.get():
+            self._toggle_adv()   # 进高级页自动展开内容
 
     def _form_row(self, parent, row: int, label: str, var: ctk.StringVar,
                   placeholder: str = "", show: str = "") -> None:
@@ -321,6 +379,8 @@ class SettingsWindow:
         self.var_user.set(self.cfg.webdav.username)
         self.var_pass.set(self.cfg.webdav.password)
         self.var_verify_ssl.set(self.cfg.webdav.verify_ssl)
+        self.var_ts_authkey.set(self.cfg.ts_authkey)
+        self.var_ts_proxy.set(self.cfg.ts_proxy)
         self.var_autostart.set(self.cfg.autostart)
         # 间隔回显
         label = next((lb for lb, sec in INTERVAL_PRESETS if sec == self.cfg.interval_seconds), None)
@@ -339,6 +399,8 @@ class SettingsWindow:
             pairs=list(self.pairs),
             interval_seconds=interval,
             autostart=bool(self.var_autostart.get()),
+            ts_authkey=self.var_ts_authkey.get().strip(),
+            ts_proxy=self.var_ts_proxy.get().strip(),
         )
 
     # ================= 交互 =================

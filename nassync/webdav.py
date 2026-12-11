@@ -50,7 +50,8 @@ def _is_ip_host(url: str) -> bool:
 
 def connect_with_fallback(urls: list[str], username: str, password: str,
                           verify_ssl: bool = True, prefer_url: str = "",
-                          meta_timeout: float = 10.0) -> tuple["WebDavClient", str]:
+                          meta_timeout: float = 10.0, socks: str = "",
+                          ) -> tuple["WebDavClient", str]:
     """按顺序尝试地址，返回第一个 ping 通的客户端和它使用的 URL。
 
     prefer_url 是上次成功的地址（粘性优先），避免每次先撞死地址。
@@ -65,6 +66,9 @@ def connect_with_fallback(urls: list[str], username: str, password: str,
         verify = verify_ssl and not _is_ip_host(url)
         client = WebDavClient(url, username, password,
                               verify_ssl=verify, meta_timeout=meta_timeout)
+        if socks and not _is_ip_host(url):
+            # 内置组网模式：域名地址（ts.net）走本地 SOCKS5 进 tailnet；IP 直连不走
+            client.session.proxies = {"http": socks, "https": socks}
         try:
             if client.ping():
                 return client, url

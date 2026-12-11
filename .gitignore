@@ -33,3 +33,4 @@ Thumbs.db
 !build/make_icon.py
 !build/prep_icon.py
 !build/version_info.txt
+nassync/assets/tailscale/
