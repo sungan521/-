@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from typing import Callable
 
@@ -13,6 +14,28 @@ from .config import load_config
 
 def make_icon_image() -> Image.Image:
     return app_icon(64)
+
+
+def _patch_darwin_main_thread() -> None:
+    """macOS 26 起 NSStatusItem 仅信任主线程的调用（后台线程改动菜单会触发
+    BSServiceMainRunLoopQueue 断言崩溃），把 pystray 的 AppKit 更新统一派发回主线程。"""
+    from Foundation import NSThread
+    from PyObjCTools.AppHelper import callAfter
+
+    import pystray._darwin as darwin
+
+    def wrap(name: str) -> None:
+        orig = getattr(darwin.Icon, name)
+
+        def guarded(self, *args, **kwargs):
+            if NSThread.isMainThread():
+                return orig(self, *args, **kwargs)
+            callAfter(orig, self, *args, **kwargs)
+
+        setattr(darwin.Icon, name, guarded)
+
+    for name in ("_show", "_hide", "_update_icon", "_update_title", "_update_menu", "_assert_image"):
+        wrap(name)
 
 
 class TrayIcon:
@@ -29,6 +52,8 @@ class TrayIcon:
         import pystray
 
         self._pystray = pystray
+        if sys.platform == "darwin":
+            _patch_darwin_main_thread()
         self.on_show = on_show
         self.on_settings = on_settings
         self.on_net = on_net
@@ -92,7 +117,11 @@ class TrayIcon:
             pass
 
     def run(self) -> None:
-        self.icon.run()
+        if sys.platform == "darwin":
+            # 不另起 NSApplication.run()：事件由 Tk 主循环处理，避免与 AppKit 抢主线程
+            self.icon.run_detached()
+        else:
+            self.icon.run()
 
     def stop(self) -> None:
         self.icon.stop()

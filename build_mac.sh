@@ -15,8 +15,15 @@ if [ "$PYMAJ" -lt 3 ] || { [ "$PYMAJ" -eq 3 ] && [ "$PYMIN" -lt 10 ]; }; then
 fi
 echo "==> 使用 Python $PYVER ($PY)"
 
+# Homebrew Python 受 PEP 668 保护无法直接装包，统一装进项目内 venv
+if [ ! -x .venv/bin/python ]; then
+  echo "==> 创建 .venv"
+  $PY -m venv .venv
+fi
+PY=.venv/bin/python
+
 echo "==> 安装依赖"
-$PY -m pip install -r requirements.txt pyinstaller pyobjc-framework-Cocoa
+$PY -m pip install -q -r requirements.txt pyinstaller pyobjc-framework-Cocoa
 
 echo "==> 生成 .icns 图标（由 nassync/assets/icon.png 转换）"
 mkdir -p build/AppIcon.iconset

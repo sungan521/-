@@ -213,7 +213,7 @@ class SyncService:
 
             cfg = load_config()
             self.tsnet = EmbeddedTailscale(
-                appdata_dir(), authkey=cfg.ts_authkey,
+                app_data_dir(), authkey=cfg.ts_authkey,
                 hostname=_socket.gethostname().lower(), proxy=cfg.ts_proxy)
             self.tsnet.start()
         except Exception:
@@ -378,6 +378,8 @@ def open_first_sync_folder() -> None:
         if p.local_path and os.path.isdir(p.local_path):
             if sys.platform == "win32":
                 os.startfile(p.local_path)  # noqa: S606
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", p.local_path])
             else:
                 subprocess.Popen(["xdg-open", p.local_path])
             return

@@ -175,7 +175,12 @@ class IssuesWindow:
     def _reveal(local_root: str, rel: str) -> bool:
         """资源管理器中定位到文件（选中状态，可直接按 F2 改名）。"""
         path = Path(local_root) / rel
-        if sys_platform() != "win32":
+        plat = sys_platform()
+        if plat == "darwin":
+            # Finder 中定位并选中
+            subprocess.Popen(["open", "-R", str(path)])
+            return True
+        if plat != "win32":
             subprocess.Popen(["xdg-open", str(path.parent)])
             return True
         if not path.exists():
