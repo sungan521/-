@@ -252,18 +252,19 @@ class HomeWindow:
         try:
             from . import tailscale as ts
 
+            mode_text, mode_ok, mode_kind = self.service.ts_status()
             st = ts.status_cached()
         except Exception:
             return
-        if not st.installed:
-            text, color = "组网：未安装 Tailscale（点此查看方案）", TEXT_3
-        elif st.connected:
+        if not st.installed and mode_kind == "none":
+            text, color = "组网：不可用（点此查看方案）", TEXT_3
+        elif st.connected or mode_ok:
             ip = st.self_device.ip if st.self_device else ""
             online = sum(1 for p in st.peers if p.online)
-            text, color = f"组网已连接 · {ip} · {online} 台设备在线", ACCENT
+            text = f"{mode_text} · {ip} · {online} 台设备在线"
+            color = ACCENT
         else:
-            label = {"NeedsLogin": "需要登录", "Stopped": "已断开"}.get(st.state, st.state)
-            text, color = f"组网：{label}（点此连接）", DANGER
+            text, color = f"{mode_text}（点此查看）", DANGER
         self.lbl_net.configure(text=text, text_color=color)
         self.net_dot.configure(text_color=color)
 
@@ -352,7 +353,11 @@ class HomeWindow:
     def _open_netpanel(self, _e=None) -> None:
         from .netpanel import NetPanel
 
-        NetPanel.open(self.root, nas_hint="nas")
+        try:
+            mode_text = self.service.ts_status()[0]
+        except Exception:
+            mode_text = ""
+        NetPanel.open(self.root, nas_hint="nas", mode_text=mode_text)
 
     def _open_settings(self) -> None:
         # 必须回到主线程开窗（Tk 只能主线程操作）

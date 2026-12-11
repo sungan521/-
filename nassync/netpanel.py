@@ -45,17 +45,18 @@ class NetPanel:
     _instance: "NetPanel | None" = None
 
     @classmethod
-    def open(cls, master, nas_hint: str = "") -> "NetPanel":
+    def open(cls, master, nas_hint: str = "", mode_text: str = "") -> "NetPanel":
         if cls._instance and cls._instance.win.winfo_exists():
             cls._instance.win.lift()
             cls._instance.win.focus_force()
             cls._instance.refresh()
             return cls._instance
-        cls._instance = cls(master, nas_hint)
+        cls._instance = cls(master, nas_hint, mode_text)
         return cls._instance
 
-    def __init__(self, master, nas_hint: str = ""):
+    def __init__(self, master, nas_hint: str = "", mode_text: str = ""):
         self.nas_hint = nas_hint          # 用于高亮 NAS 行（主机名或 100.x IP）
+        self.mode_text = mode_text        # 如「系统模式 · 已连接」
         self.animator = NetworkAnimator((240, 132))
         self.t0 = time.time()
         self._photo = None
@@ -164,10 +165,12 @@ class NetPanel:
         self.lbl_state.configure(text=state_text,
                                  text_color=ACCENT if st.connected else TEXT_DIM)
         if st.self_device:
-            self.lbl_self.configure(
-                text=f"本机 {st.self_device.hostname} · {st.self_device.ip or '无地址'}")
-        elif st.error:
-            self.lbl_self.configure(text=st.error)
+            info = f"本机 {st.self_device.hostname} · {st.self_device.ip or '无地址'}"
+            if self.mode_text:
+                info = f"{self.mode_text} · {info}"
+            self.lbl_self.configure(text=info)
+        elif self.mode_text or st.error:
+            self.lbl_self.configure(text=(self.mode_text + " · " if self.mode_text else "") + (st.error or ""))
 
         self.btn_toggle.configure(
             text="断开" if st.connected else "连接",
