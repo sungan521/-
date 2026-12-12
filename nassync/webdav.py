@@ -6,6 +6,7 @@ PROPFIND Depth:1 逐层列目录（比 Depth:infinity 兼容性好，
 
 from __future__ import annotations
 
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urljoin, urlparse
@@ -124,6 +125,8 @@ class WebDavClient:
         # WebDAV 根可能挂在子路径下（如 /pool0/data/家庭云盘/），
         # href 解析时要把这段前缀剥掉，才能得到相对 key
         self._base_path = urlparse(self.base_url).path or "/"
+        # Depth:infinity 失败负缓存（rel_root -> 上次失败时间）
+        self._infinity_failures: dict[str, float] = {}
         # 请求 URL 必须是纯 ASCII（含 Destination 头）：中文路径整体百分号编码。
         # 只编码 rel 不编码 base 的话，MOVE 的 Destination 头会 UnicodeEncodeError。
         parsed = urlparse(self.base_url)
@@ -260,19 +263,21 @@ class WebDavClient:
         if not out:
             return out
         dirs = [p for p, e in out.items() if e.is_dir]
-        if not dirs or any("/" in p for p in out):
-            return out   # 无子目录，或确有嵌套条目 → 递归可信
-        # 有子目录却一条嵌套都没有：抽查子目录防「伪递归」（把 infinity 折叠成一层）
-        for d in dirs[:3]:
-            if self.list_dir(str(PathOf(rel) / d) if base else d):
-                return None
-        return out
+        if dirs and not any("/" in p for p in out):
+            # 有子目录却一条嵌套都没有：抽查子目录防「伪递归」（把 infinity 折叠成一层）
+            for d in dirs[:3]:
+                if self.list_dir(str(PathOf(rel) / d) if base else d):
+                    return None
+        # 目录条目只用于上面的防呆判断；返回值只含文件，
+        # 与普通逐层路径的契约保持一致（否则引擎会把目录当文件处理）
+        return {p: e for p, e in out.items() if not e.is_dir}
 
     def walk(self, rel: str, progress_cb=None) -> tuple[dict[str, RemoteEntry], bool]:
         """递归列出全部文件。
 
         优先 Depth:infinity 单请求（部署 deploy/minas_dav_expand.py 或其它支持
         infinity 的服务端后自动走快路径）；被拒绝则按目录层级 16 路并发 PROPFIND。
+        infinity 超时/失败会记 30 分钟负缓存——大目录合并太慢时不反复干等。
 
         返回 (entries, 扫描是否完整)。任何子目录列取失败都标记不完整——
         调用方应据此禁止删除传播。
@@ -280,7 +285,17 @@ class WebDavClient:
         """
         from concurrent.futures import ThreadPoolExecutor
 
-        fast = self._walk_infinity(rel)
+        base = rel.strip("/")
+        now = time.time()
+        last_fail = self._infinity_failures.get(base, 0.0)
+        fast = None
+        if now - last_fail > 1800:
+            try:
+                fast = self._walk_infinity(rel)
+            except WebDavError:
+                # 超时/失败 → 回退并行路径，负缓存防止每轮干等
+                self._infinity_failures[base] = now
+                fast = None
         if fast is not None:
             if progress_cb:
                 try:

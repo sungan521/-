@@ -288,8 +288,10 @@ class SyncEngine:
             return  # 只在 state 里，两端都没了，清掉即可
 
         # ---- 两边都有 ----
-        # 同名且修改时间一致 → 同一份文件，零传输直接对账
-        if r_ent.mtime and abs(l_sig[1] - r_ent.mtime) <= MTIME_TOL:
+        # 同名、同大小、且修改时间接近 → 同一份文件，零传输直接对账。
+        # 注意必须校验大小：只比时间会在「同步后 2.5 秒内又改了文件」时
+        # 静默丢弃本地改动（数据丢失级 bug）。
+        if r_ent.mtime and l_sig[0] == r_ent.size and abs(l_sig[1] - r_ent.mtime) <= MTIME_TOL:
             new_state[rel] = (l_sig[0], l_sig[1], r_ent.mtime, r_ent.etag)
             return
 

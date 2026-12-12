@@ -223,7 +223,7 @@ def test_incomplete_scan_suppresses_deletes(env, monkeypatch):
     engine.sync_pair(pair)
     assert f.exists()
 
-    monkeypatch.setattr(engine.client, "walk", lambda rel: ({}, False))
+    monkeypatch.setattr(engine.client, "walk", lambda rel, *a, **k: ({}, False))
     rep = engine.sync_pair(pair)
     assert f.exists(), "扫描不完整时不得删除本地文件"
     assert not any(a.kind == "delete_local" for a in rep.actions)
@@ -301,7 +301,8 @@ def test_remote_delete_moves_local_to_trash(env):
     assert trashed[0].read_text(encoding="utf-8") == "keep me"
 
 
-def test_conflict_local_newer_keeps_both(env):
+def test_conflict_local_newer_overwrites_remote(env):
+    """两边都改、本地较新 → 本地覆盖远端（新语义：不留副本）。"""
     local, remote_dir, engine, pair, _ = env
     f = local / "f.txt"
     f.write_text("old", encoding="utf-8")
@@ -311,16 +312,15 @@ def test_conflict_local_newer_keeps_both(env):
     (remote_dir / "f.txt").write_text("remote-new", encoding="utf-8")
     (remote_dir / "f.txt").touch()
     rep = engine.sync_pair(pair)
-    assert any(a.kind == "conflict" for a in rep.actions)
-    # 本地较新 → 本地版本为主，远端旧版留档
+    assert any(a.kind == "upload" for a in rep.actions)
     assert f.read_text(encoding="utf-8") == "local-new"
-    remote_files = [p.name for p in remote_dir.iterdir()]
-    assert any("冲突" in n and n != "f.txt" for n in remote_files), remote_files
-    archived = [p for p in remote_dir.iterdir() if "冲突" in p.name][0]
-    assert archived.read_text(encoding="utf-8") == "remote-new"
+    assert (remote_dir / "f.txt").read_text(encoding="utf-8") == "local-new"
+    # 新语义：不留冲突副本
+    assert not any("冲突" in n for n in (p.name for p in remote_dir.iterdir()))
 
 
-def test_conflict_remote_newer_keeps_both(env):
+def test_conflict_remote_newer_overwrites_local(env):
+    """两边都改、远端较新 → 远端覆盖本地（新语义：不留副本）。"""
     local, remote_dir, engine, pair, _ = env
     f = local / "g.txt"
     f.write_text("old", encoding="utf-8")
@@ -332,7 +332,6 @@ def test_conflict_remote_newer_keeps_both(env):
     future = time.time() + 60
     os.utime(rp, (future, future))
     rep = engine.sync_pair(pair)
-    assert any(a.kind == "conflict" for a in rep.actions)
+    assert any(a.kind == "download" for a in rep.actions)
     assert f.read_text(encoding="utf-8") == "remote-wins"
-    local_archived = [p for p in local.iterdir() if "冲突" in p.name and p.name.startswith("g")]
-    assert local_archived and local_archived[0].read_text(encoding="utf-8") == "local-old"
+    assert not any("冲突" in n and n.startswith("g") for n in (q.name for q in local.iterdir()))
