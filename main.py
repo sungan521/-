@@ -69,8 +69,14 @@ def _write_reports(reports: list[SyncReport]) -> str:
     base = app_data_dir()
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
 
-    # ① 逐轮追加的同步记录
-    with (base / "同步记录.log").open("a", encoding="utf-8") as f:
+    # ① 逐轮追加的同步记录（超 2MB 轮转，防无限膨胀）
+    rec = base / "同步记录.log"
+    try:
+        if rec.exists() and rec.stat().st_size > 2 * 1024 * 1024:
+            rec.replace(base / "同步记录.log.1")
+    except OSError:
+        pass
+    with rec.open("a", encoding="utf-8") as f:
         for r in reports:
             f.write(f"[{stamp}] {r.pair_id.split('|')[0]}  {r.summary()}\n")
 
@@ -126,8 +132,12 @@ def _summarize(reports: list[SyncReport]) -> str:
 
 
 def setup_logging() -> None:
+    from logging.handlers import RotatingFileHandler
+
     logfile = app_data_dir() / "nas-sync.log"
-    handlers: list[logging.Handler] = [logging.FileHandler(logfile, encoding="utf-8")]
+    # 5MB 轮转留 1 份备份：日志不能无限膨胀吃磁盘
+    handlers: list[logging.Handler] = [RotatingFileHandler(
+        logfile, maxBytes=5 * 1024 * 1024, backupCount=1, encoding="utf-8")]
     if sys.stdout is not None:  # pythonw / 无控制台模式下 stdout 为 None
         handlers.append(logging.StreamHandler(sys.stdout))
     logging.basicConfig(
@@ -151,6 +161,8 @@ class SyncService:
         self.cfg = load_config()
         self.db = StateDB(state_db_path())
         self.paused = False
+        self._force_full = False   # 设置变更/继续同步后强制来一轮全量
+        self._force_deletes = False  # 「立即同步」= 确认执行被保险丝拦下的删除
         self.stop_event = threading.Event()
         self.last_status = "就绪"
         self.last_error = ""
@@ -171,19 +183,21 @@ class SyncService:
     # ---------- 循环 ----------
 
     def run_loop(self) -> None:
-        full_interval = max(60, self.cfg.interval_seconds)
-        log.info("同步循环启动：全量扫描间隔 %ss + 本地事件驱动快路径", full_interval)
+        log.info("同步循环启动：本地事件驱动快路径 + 全量扫描")
         self._start_tsnet()
         self._start_watcher()
         last_full = 0.0
         first = True
         while not self.stop_event.is_set():
+            # 每轮重读：设置里改了扫描间隔/文件夹立即生效
+            full_interval = max(60, self.cfg.interval_seconds)
             try:
                 if self.paused:
                     self.phase = "paused"
                 else:
                     now = time.time()
-                    if first or (now - last_full) >= full_interval:
+                    if first or self._force_full or (now - last_full) >= full_interval:
+                        self._force_full = False
                         self.sync_all()
                         last_full = time.time()
                         first = False
@@ -200,6 +214,8 @@ class SyncService:
             # 可被「立即同步」或文件事件提前唤醒；事件聚合期用短间隔快取
             remaining = max(5.0, full_interval - (time.time() - last_full))
             wait = 3.0 if self.watcher.pending() else min(30.0, remaining)
+            if self.phase == "error":
+                wait = min(wait, 30.0)   # 刚失败过（如隧道未热）：最多半分钟重试
             self._wake.wait(timeout=wait)
             self._wake.clear()
         log.info("同步循环退出")
@@ -267,6 +283,7 @@ class SyncService:
 
     def sync_all(self) -> None:
         with self._lock:
+            force_del, self._force_deletes = self._force_deletes, False
             cfg = load_config()
             self.cfg = cfg
             if not cfg.webdav.url:
@@ -302,7 +319,9 @@ class SyncService:
             for pair in active:
                 pair_root[pair_id_of(pair)] = pair.local_path
                 self._set_status(f"同步中: {Path(pair.local_path).name}")
-                rep = engine.sync_pair(pair, progress_cb=self._on_file_progress)
+                rep = engine.sync_pair(pair, progress_cb=self._on_file_progress,
+                                      status_cb=self._set_scan_status,
+                                      allow_big_deletes=force_del)
                 reports.append(rep)
                 done_pairs += 1
                 self.progress = done_pairs / len(active) if active else -1
@@ -326,7 +345,11 @@ class SyncService:
             else:
                 self.phase = "idle"
                 self.last_error = ""
-                self._set_status(time.strftime("已同步 %H:%M:%S"))
+                blocked = sum(r.deleted_blocked for r in reports)
+                if blocked:
+                    self._set_status(f"⚠ 已拦截 {blocked} 个删除（防误删），确认后点「立即同步」执行")
+                else:
+                    self._set_status(time.strftime("已同步 %H:%M:%S"))
 
     def _on_file_progress(self, rel: str, index: int, total: int,
                           kind: str, frac: float = 1.0) -> None:
@@ -340,20 +363,45 @@ class SyncService:
         }.get(kind)
         if verb:
             short = rel if len(rel) < 30 else "…" + rel[-29:]
-            self.current_file = f"{verb}  {short}"
+            self.current_file = f"{verb}  {short}（{index + 1}/{total}）"
         if total:
             self.progress = (index + max(0.0, min(1.0, frac))) / total
 
+    def _set_scan_status(self, text: str) -> None:
+        """扫描/比对阶段的进度文本，直接进界面副标题。"""
+        self.current_file = text
+
     def sync_now(self) -> None:
+        self._force_deletes = True   # 用户主动点的这轮 = 确认执行删除
+        self._force_full = True
         self._wake.set()
 
     def toggle_pause(self) -> None:
         self.paused = not self.paused
         self.phase = "paused" if self.paused else "idle"
+        if not self.paused:
+            # 继续后立刻来一轮，不让用户对着界面干等下个周期
+            self._force_full = True
+            self._wake.set()
         self._set_status("已暂停" if self.paused else "已恢复")
+
+    def reload_config(self) -> None:
+        """设置保存后立即生效：重读配置、重建目录监听、唤醒循环马上同步。"""
+        def work():
+            self.cfg = load_config()
+            try:
+                self.watcher.stop()
+            except Exception:
+                pass
+            self._start_watcher()
+            self._force_full = True
+            self._wake.set()
+            log.info("配置已重载，按新配置立即同步")
+        threading.Thread(target=work, daemon=True).start()
 
     def _set_status(self, text: str) -> None:
         self.last_status = text
+        (log.warning if "失败" in text else log.info)("状态: %s", text)
         if self.tray:
             self.tray.set_status(text)
 
@@ -417,7 +465,7 @@ def main() -> int:
     def open_settings():
         from nassync.gui import SettingsWindow
 
-        SettingsWindow(on_saved=lambda _cfg: None, master=home.root).run()
+        SettingsWindow(on_saved=lambda _cfg: service.reload_config(), master=home.root).run()
 
     home = HomeWindow(service, on_settings=open_settings)
 

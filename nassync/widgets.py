@@ -6,6 +6,7 @@ CTk 不支持渐变填充，用 PIL 画圆角渐变图 + CTkLabel 承载，
 
 from __future__ import annotations
 
+import sys
 from typing import Callable
 
 import customtkinter as ctk
@@ -46,7 +47,18 @@ def _gradient_pill(w: int, h: int, c1, c2, text: str,
     from PIL import ImageFont
 
     fnt = None
-    for name in ("msyh.ttc", "PingFang.ttc", "arial.ttf"):
+    if sys.platform == "darwin":
+        # 裸文件名 PIL 在 macOS 解析不到系统字体，必须给绝对路径
+        candidates = ["/System/Library/Fonts/PingFang.ttc",
+                      "/System/Library/Fonts/STHeiti Light.ttc",
+                      "/System/Library/Fonts/Hiragino Sans GB.ttc"]
+    elif sys.platform == "win32":
+        candidates = [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf",
+                      "msyh.ttc"]
+    else:
+        candidates = ["/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                      "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]
+    for name in candidates:
         try:
             fnt = ImageFont.truetype(name, int(13.5 * _SS))
             break

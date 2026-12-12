@@ -20,12 +20,14 @@ import math
 
 from PIL import Image, ImageDraw, ImageFilter
 
-SS = 2  # 超采样
+SS = 1.5  # 超采样（2x 画质差别不大，CPU 省 44%）
 
 MINT = (94, 234, 212)
 SKY = (125, 211, 252)
 CORAL = (251, 113, 133)
 CORE_BG = (12, 15, 16)
+
+_GLOW_LUT = [int(v * 0.62) for v in range(256)]   # 辉光压暗 LUT，预建一次
 
 
 def _mix(c1, c2, k: float):
@@ -40,7 +42,17 @@ def _ease(x: float) -> float:
 class SyncAnimator:
     def __init__(self, size: tuple[int, int] = (420, 300)):
         self.w, self.h = size
-        self.sw, self.sh = size[0] * SS, size[1] * SS
+        self.sw, self.sh = int(size[0] * SS), int(size[1] * SS)
+        # 光晕遮罩只算一次（80px 高斯模糊很贵，不能每帧重算）
+        self._aura_mask = self._build_aura_mask()
+
+    def _build_aura_mask(self) -> Image.Image:
+        cx, cy = self.sw / 2, self.sh / 2 - 6 * SS
+        mask = Image.new("L", (self.sw, self.sh), 0)
+        md = ImageDraw.Draw(mask)
+        r = int(180 * SS)          # 取能量最大时的半径
+        md.ellipse([cx - r, cy - r, cx + r, cy + r], fill=40)
+        return mask.filter(ImageFilter.GaussianBlur(40 * SS))
 
     # ------------------------------------------------------------------
 
@@ -69,8 +81,8 @@ class SyncAnimator:
 
         # ② 辉光层：同样的形状模糊后压暗，形成光晕
         paint(ImageDraw.Draw(glow))
-        glow = glow.filter(ImageFilter.GaussianBlur(2.2 * SS))
-        glow.putalpha(glow.getchannel("A").point(lambda v: int(v * 0.62)))
+        glow = glow.filter(ImageFilter.GaussianBlur(1.8 * SS))
+        glow.putalpha(glow.getchannel("A").point(_GLOW_LUT))
         img.alpha_composite(glow)
 
         # ③ 清晰层：光晕垫底 → 光环/进度 → 核心盘（ImageDraw 直写像素，
@@ -80,18 +92,15 @@ class SyncAnimator:
         paint(d)
         self._core_body(d, cx, cy, t, e, accent)
 
-        return img.resize((self.w, self.h), Image.LANCZOS)
+        return img.resize((self.w, self.h), Image.BILINEAR)
 
     # ----------------- 各图层 -----------------
 
     def _aura(self, img: Image.Image, cx, cy, e, accent) -> None:
-        """真实径向渐变：模糊的椭圆遮罩当作 alpha。"""
+        """真实径向渐变：复用预计算的模糊遮罩，按能量调强度。"""
         tint = _mix(accent, (24, 34, 36), 0.84)
-        mask = Image.new("L", (self.sw, self.sh), 0)
-        md = ImageDraw.Draw(mask)
-        r = int((150 + 30 * e) * SS)
-        md.ellipse([cx - r, cy - r, cx + r, cy + r], fill=int(16 + 24 * e))
-        mask = mask.filter(ImageFilter.GaussianBlur(40 * SS))
+        factor = (16 + 24 * e) / 40.0
+        mask = self._aura_mask.point(lambda v: int(v * factor))
         aura = Image.new("RGBA", (self.sw, self.sh), (*tint, 0))
         aura.putalpha(mask)
         img.alpha_composite(aura)
@@ -232,7 +241,7 @@ class NetworkAnimator:
 
     def __init__(self, size: tuple[int, int] = (260, 150)):
         self.w, self.h = size
-        self.sw, self.sh = size[0] * SS, size[1] * SS
+        self.sw, self.sh = int(size[0] * SS), int(size[1] * SS)
 
     def render(self, t: float, online: int = 0, connected: bool = True) -> Image.Image:
         e = 1.0 if connected else 0.12
@@ -270,11 +279,11 @@ class NetworkAnimator:
 
         paint(ImageDraw.Draw(glow))
         glow = glow.filter(ImageFilter.GaussianBlur(2.2 * SS))
-        glow.putalpha(glow.getchannel("A").point(lambda v: int(v * 0.6)))
+        glow.putalpha(glow.getchannel("A").point(_GLOW_LUT))
         img.alpha_composite(glow)
         paint(ImageDraw.Draw(img))
 
-        return img.resize((self.w, self.h), Image.LANCZOS)
+        return img.resize((self.w, self.h), Image.BILINEAR)
 
 
 def render_strip(modes: list[tuple[str, float, float]], path: str,

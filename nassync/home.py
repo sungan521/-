@@ -49,8 +49,9 @@ class HomeWindow:
         self.t0 = time.time()
         self.energy = 0.25
         self._photo = None
+        self._img_item = None
         self._last_chips_key = ""
-        self._net_checked = 0.0
+        self._net_snapshot = None   # 后台线程算好的组网状态（文字, 颜色）
 
         ctk.set_appearance_mode("dark")
         self.root = ctk.CTk()
@@ -179,6 +180,10 @@ class HomeWindow:
     # ================= 动画与状态 =================
 
     def _tick(self) -> None:
+        if self.root.state() != "normal" or not self.root.winfo_viewable():
+            # 缩到托盘/最小化时不开动画，省 CPU
+            self.root.after(500, self._tick)
+            return
         t = time.time() - self.t0
         st = self.service
         phase = st.phase if st.phase in PHASE_TEXT else "idle"
@@ -190,7 +195,10 @@ class HomeWindow:
         progress = st.progress if phase == "syncing" and 0 <= st.progress <= 1 else -1.0
         frame = self.animator.render(t, self.energy, progress, alert=(phase == "error"))
         self._photo = ImageTk.PhotoImage(frame)
-        self.canvas.create_image(210, 145, image=self._photo)
+        if self._img_item is None:
+            self._img_item = self.canvas.create_image(210, 145, image=self._photo)
+        else:
+            self.canvas.itemconfig(self._img_item, image=self._photo)
 
         # 标题按状态着色
         self.lbl_status.configure(text=PHASE_TEXT.get(phase, "就绪"),
@@ -200,7 +208,8 @@ class HomeWindow:
         if phase == "syncing" and st.current_file:
             sub = st.current_file
         elif phase == "error" and st.last_error:
-            sub = st.last_error[:42]
+            err = st.last_error.replace("https://", "").replace("http://", "")
+            sub = err if len(err) <= 46 else err[:45] + "…"
         elif phase == "empty":
             sub = "添加一组文件夹后即可自动同步"
         else:
@@ -218,7 +227,8 @@ class HomeWindow:
         self._refresh_net()
         self._refresh_issues()
         self._refresh_chips()
-        self.root.after(33, self._tick)
+        # 空闲 10fps 足够，同步/出错才上 20fps
+        self.root.after(100 if self.energy < 0.3 else 50, self._tick)
 
     def _refresh_issues(self) -> None:
         now = time.time()
@@ -245,26 +255,10 @@ class HomeWindow:
                           on_changed=self.service.sync_now)
 
     def _refresh_net(self) -> None:
-        now = time.time()
-        if now - self._net_checked < 5:
+        snap = self._net_snapshot
+        if not snap:
             return
-        self._net_checked = now
-        try:
-            from . import tailscale as ts
-
-            mode_text, mode_ok, mode_kind = self.service.ts_status()
-            st = ts.status_cached()
-        except Exception:
-            return
-        if not st.installed and mode_kind == "none":
-            text, color = "组网：不可用（点此查看方案）", TEXT_3
-        elif st.connected or mode_ok:
-            ip = st.self_device.ip if st.self_device else ""
-            online = sum(1 for p in st.peers if p.online)
-            text = f"{mode_text} · {ip} · {online} 台设备在线"
-            color = ACCENT
-        else:
-            text, color = f"{mode_text}（点此查看）", DANGER
+        text, color = snap
         self.lbl_net.configure(text=text, text_color=color)
         self.net_dot.configure(text_color=color)
 
@@ -331,7 +325,7 @@ class HomeWindow:
         self.service.toggle_pause()
 
     def _net_refresher(self) -> None:
-        """后台线程保活 Tailscale 状态缓存 + 检测冲突的同步软件。"""
+        """后台线程：刷新 Tailscale 状态并生成组网状态快照（子进程不占 UI 线程）。"""
         from . import tailscale as ts
 
         try:
@@ -346,17 +340,29 @@ class HomeWindow:
         while True:
             try:
                 ts.status_cached(refresh=True)
+                try:
+                    mode_text, mode_ok, mode_kind = self.service.ts_status()
+                    st = ts.status_cached()
+                    if not st.installed and mode_kind == "none":
+                        text, color = "组网：不可用（点此查看方案）", TEXT_3
+                    elif st.connected or mode_ok:
+                        ip = st.self_device.ip if st.self_device else ""
+                        online = sum(1 for p in st.peers if p.online)
+                        text = f"{mode_text} · {ip} · {online} 台设备在线"
+                        color = ACCENT
+                    else:
+                        text, color = f"{mode_text}（点此查看）", DANGER
+                except Exception:
+                    text, color = "组网状态：获取失败", TEXT_3
+                self._net_snapshot = (text, color)
             except Exception:
                 pass
-            time.sleep(20)
+            time.sleep(10)
 
     def _open_netpanel(self, _e=None) -> None:
         from .netpanel import NetPanel
 
-        try:
-            mode_text = self.service.ts_status()[0]
-        except Exception:
-            mode_text = ""
+        mode_text = (self._net_snapshot or ("", ""))[0]
         NetPanel.open(self.root, nas_hint="nas", mode_text=mode_text)
 
     def _open_settings(self) -> None:

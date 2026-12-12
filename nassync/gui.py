@@ -33,7 +33,12 @@ FONT_CARD = ("Microsoft YaHei UI", 13, "bold")
 
 
 def _shorten(text: str, n: int = 40) -> str:
-    return text if len(text) <= n else "…" + text[-(n - 1):]
+    """中间省略：保留头尾（路径/错误的头尾最有信息量）。"""
+    if len(text) <= n:
+        return text
+    head = (n - 1) // 2
+    tail = n - 1 - head
+    return text[:head] + "…" + text[-tail:]
 
 
 class SettingsWindow:
@@ -296,14 +301,16 @@ class SettingsWindow:
             row.grid_columnconfigure(0, weight=1)
 
             ctk.CTkLabel(
-                row, text=_shorten(pair.local_path, 34), font=FONT, text_color=TEXT,
-                fg_color="transparent", anchor="w",
+                row, text=pair.local_path, font=FONT, text_color=TEXT,
+                fg_color="transparent", anchor="w", justify="left",
+                wraplength=360,
             ).grid(row=0, column=0, sticky="w", padx=(14, 6), pady=10)
             ctk.CTkLabel(row, text="→", font=FONT, text_color=ACCENT,
                          fg_color="transparent", width=22).grid(row=0, column=1, pady=10)
             ctk.CTkLabel(
-                row, text=_shorten(pair.normalized_remote(), 20), font=FONT,
-                text_color=TEXT_DIM, fg_color="transparent", anchor="w", width=130,
+                row, text=pair.normalized_remote(), font=FONT,
+                text_color=TEXT_DIM, fg_color="transparent", anchor="w",
+                justify="left", wraplength=170,
             ).grid(row=0, column=2, sticky="w", padx=(6, 2), pady=10)
 
             switch = ctk.CTkSwitch(
