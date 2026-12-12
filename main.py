@@ -81,7 +81,8 @@ def _write_reports(reports: list[SyncReport]) -> str:
             f.write(f"[{stamp}] {r.pair_id.split('|')[0]}  {r.summary()}\n")
 
     # ② 过长文件名清单（每轮重写，始终是最新全量）
-    skipped = [(a.relpath, a.detail) for r in reports for a in r.actions if a.kind == "skipped"]
+    skipped = [(a.relpath, a.detail) for r in reports for a in r.actions
+               if a.kind == "skipped" and "过长" in a.detail]
     if not skipped:
         return ""
     reports_dir = base / "reports"
@@ -163,6 +164,16 @@ class SyncService:
         self.paused = False
         self._force_full = False   # 设置变更/继续同步后强制来一轮全量
         self._force_deletes = False  # 「立即同步」= 确认执行被保险丝拦下的删除
+        self.pair_stats: dict = {}   # {local_path: (文件数, 字节, 上轮摘要)}
+        self.last_elapsed = 0.0      # 上轮耗时（秒）
+        self.last_files = 0      # 上轮统计：文件数
+        self.last_bytes = 0      # 上轮统计：占用字节
+        self.tx_up = 0           # 今日上传计数
+        self.tx_down = 0         # 今日下载计数
+        self._feed_seq: int | None = None   # 变更通道基准（None=无通道，全量模式）
+        self._last_full_scan = 0.0          # 上次全量扫描时间（兜底周期用）
+        self._last_incomplete = False       # 上轮扫描不完整 → 尽快补扫
+        self._incomplete_streak = 0         # 连续不完整次数（超限放弃快补，回常规节奏）
         self.stop_event = threading.Event()
         self.last_status = "就绪"
         self.last_error = ""
@@ -196,9 +207,17 @@ class SyncService:
                     self.phase = "paused"
                 else:
                     now = time.time()
-                    if first or self._force_full or (now - last_full) >= full_interval:
+                    # 失败/扫描不完整 → 下个 30 秒唤醒真正补一轮（不只是醒来看一眼）
+                    retry_now = (self.phase == "error"
+                                 or (self._last_incomplete and self._incomplete_streak <= 3))
+                    if first or self._force_full or retry_now or (now - last_full) >= full_interval:
+                        force = self._force_full
                         self._force_full = False
-                        self.sync_all()
+                        # 全量兜底：首轮/强制/距上次全量超 24h；其余先走变更通道
+                        need_full = (first or force
+                                     or (time.time() - self._last_full_scan) >= 86400.0)
+                        if need_full or not self.sync_incremental():
+                            self.sync_all()
                         last_full = time.time()
                         first = False
                     else:
@@ -214,8 +233,8 @@ class SyncService:
             # 可被「立即同步」或文件事件提前唤醒；事件聚合期用短间隔快取
             remaining = max(5.0, full_interval - (time.time() - last_full))
             wait = 3.0 if self.watcher.pending() else min(30.0, remaining)
-            if self.phase == "error":
-                wait = min(wait, 30.0)   # 刚失败过（如隧道未热）：最多半分钟重试
+            if self.phase == "error" or self._last_incomplete:
+                wait = min(wait, 30.0)   # 刚失败/扫描不完整（如隧道未热）：半分钟内补一轮
             self._wake.wait(timeout=wait)
             self._wake.clear()
         log.info("同步循环退出")
@@ -281,8 +300,19 @@ class SyncService:
             self.phase = "idle"
             self._set_status(time.strftime("已同步 %H:%M:%S"))
 
+    def seconds_to_next(self) -> int:
+        """距下轮全量扫描的秒数（界面上报用）。"""
+        try:
+            interval = max(60, self.cfg.interval_seconds)
+        except Exception:
+            interval = 300
+        if not self._last_full_scan:
+            return interval
+        return max(0, int(interval - (time.time() - self._last_full_scan)))
+
     def sync_all(self) -> None:
         with self._lock:
+            _t0 = time.time()
             force_del, self._force_deletes = self._force_deletes, False
             cfg = load_config()
             self.cfg = cfg
@@ -300,6 +330,13 @@ class SyncService:
                 )
                 self._last_good_url = used_url
                 engine = SyncEngine(client, self.db)
+                # 变更通道基准取在扫描开始前：扫描期间的事件下轮增量处理，不丢
+                try:
+                    _ev, self._feed_seq, _ok = client.changes(None)
+                    if not _ok:
+                        self._feed_seq = None
+                except Exception:
+                    self._feed_seq = None
             except WebDavError as e:
                 self.phase = "error"
                 self.last_error = str(e)
@@ -329,27 +366,130 @@ class SyncService:
 
             self.current_file = ""
             self.progress = -1.0
-            self.last_skipped = [
-                (pair_root.get(r.pair_id, ""), a.relpath, a.detail)
-                for r in reports for a in r.actions if a.kind == "skipped"
-            ]
-            report_path = _write_reports(reports)
-            self.last_summary = _summarize(reports)
-            if report_path:
-                self.last_summary += " · 清单已生成"
-            bad = [r for r in reports if r.error]
-            if bad:
-                self.phase = "error"
-                self.last_error = bad[0].error or ""
-                self._set_status(f"同步失败: {bad[0].error[:40]}")
+            self.last_elapsed = time.time() - _t0
+            self._last_full_scan = time.time()
+            for r in reports:
+                local = r.pair_id.split("|")[0]
+                self.pair_stats[local] = (r.total_files, r.total_bytes, r.summary())
+            self._apply_reports(reports, pair_root)
+
+    def _apply_reports(self, reports: list[SyncReport], pair_root: dict) -> None:
+        """一轮同步的收尾：账面汇总、清单、状态与界面。"""
+        self._last_incomplete = any(r.incomplete for r in reports)
+        self._incomplete_streak = (self._incomplete_streak + 1) if self._last_incomplete else 0
+        self.last_files = max((r.total_files for r in reports), default=self.last_files)
+        self.last_bytes = max((r.total_bytes for r in reports), default=self.last_bytes)
+        for r in reports:
+            for a in r.actions:
+                if a.kind == "upload":
+                    self.tx_up += 1
+                elif a.kind == "download":
+                    self.tx_down += 1
+        self.last_skipped = [
+            (pair_root.get(r.pair_id, ""), a.relpath, a.detail)
+            for r in reports for a in r.actions
+            if a.kind == "skipped" and "过长" in a.detail
+        ]
+        report_path = _write_reports(reports)
+        self.last_summary = _summarize(reports)
+        if report_path:
+            self.last_summary += " · 清单已生成"
+        bad = [r for r in reports if r.error]
+        if bad:
+            self.phase = "error"
+            self.last_error = bad[0].error or ""
+            self._set_status(f"同步失败: {bad[0].error[:40]}")
+        else:
+            self.phase = "idle"
+            self.last_error = ""
+            blocked = sum(r.deleted_blocked for r in reports)
+            if blocked:
+                self._set_status(f"⚠ 已拦截 {blocked} 个删除（防误删），确认后点「立即同步」执行")
             else:
-                self.phase = "idle"
-                self.last_error = ""
-                blocked = sum(r.deleted_blocked for r in reports)
-                if blocked:
-                    self._set_status(f"⚠ 已拦截 {blocked} 个删除（防误删），确认后点「立即同步」执行")
-                else:
-                    self._set_status(time.strftime("已同步 %H:%M:%S"))
+                self._set_status(time.strftime("已同步 %H:%M:%S"))
+
+    def sync_incremental(self) -> bool:
+        """适配器变更通道：只同步上次以来变化的路径（秒级，省掉全量扫描）。
+
+        返回 False 表示通道不可用/失效/变化太多，调用方应转全量兜底。
+        """
+        with self._lock:
+            if self._feed_seq is None:
+                return False
+            cfg = load_config()
+            self.cfg = cfg
+            active = [p for p in cfg.pairs if p.enabled and p.local_path]
+            try:
+                client, used_url = connect_with_fallback(
+                    [cfg.webdav.url, cfg.webdav.url_backup],
+                    cfg.webdav.username, cfg.webdav.password,
+                    verify_ssl=cfg.webdav.verify_ssl,
+                    prefer_url=self._last_good_url,
+                    socks=self.tsnet.socks_proxy if self.tsnet else "",
+                )
+                self._last_good_url = used_url
+                events, seq, ok = client.changes(self._feed_seq)
+            except Exception as e:
+                log.info("变更通道不可用（%r），本轮走全量", e)
+                return False
+            if not ok:
+                log.warning("变更通道失效（适配器重启/积压），转全量兜底")
+                self._feed_seq = None
+                return False
+            self._feed_seq = seq
+            if not events:
+                self._set_status("已是最新")
+                return True
+            if len(events) > 150:
+                # 事件风暴（大批量拷贝等）：全量比逐个 stat 更划算
+                log.info("变更事件 %d 个，转全量更划算", len(events))
+                self._feed_seq = None
+                return False
+
+            engine = SyncEngine(client, self.db)
+            self.phase = "syncing"
+            reports: list[SyncReport] = []
+            pair_root: dict = {}
+            for pair in active:
+                root = pair.normalized_remote().strip("/")
+                full_pair = False
+                only: set[str] = set()
+                dir_subs: set[str] = set()
+                for p, is_dir in events:
+                    if p.startswith(root + "/"):
+                        rel = p[len(root) + 1:]
+                    elif p == root or root.startswith(p + "/"):
+                        full_pair = True
+                        break
+                    else:
+                        continue
+                    (dir_subs if is_dir else only).add(rel)
+                if not full_pair:
+                    # 目录级事件：账本子树 + 远端子树全纳入（防 inotify 漏事件）
+                    for sub in dir_subs:
+                        only.update(k for k in self.db.load(pair_id_of(pair))
+                                    if k == sub or k.startswith(sub + "/"))
+                        try:
+                            ents, _ = client.walk(f"{root}/{sub}" if root else sub)
+                            only.update(f"{sub}/{k}" for k in ents)
+                        except WebDavError:
+                            full_pair = True
+                if full_pair or only:
+                    pair_root[pair_id_of(pair)] = pair.local_path
+                    rep = engine.sync_pair(
+                        pair, progress_cb=self._on_file_progress,
+                        status_cb=self._set_scan_status,
+                        only=None if full_pair else only)
+                    reports.append(rep)
+                    log.info("[增量 %s] %s", pair.local_path, rep.summary())
+
+            self.current_file = ""
+            self.progress = -1.0
+            if reports:
+                self._apply_reports(reports, pair_root)
+            else:
+                self._set_status("已是最新")
+            return True
 
     def _on_file_progress(self, rel: str, index: int, total: int,
                           kind: str, frac: float = 1.0) -> None:
