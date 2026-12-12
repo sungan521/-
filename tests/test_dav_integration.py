@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+_DEPLOY_PY = __import__("pathlib").Path(__file__).resolve().parents[1] / "deploy" / "minas_dav_expand.py"
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
 
 PROPFIND_BODY = (b'<?xml version="1.0" encoding="utf-8"?>'
@@ -102,7 +103,7 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 # ---- 起适配器 ----
 adapter = subprocess.Popen(
-    [sys.executable, "/Users/zelda/nas-sync/deploy/minas_dav_expand.py",
+    [sys.executable, str(_DEPLOY_PY),
      "--listen", "127.0.0.1:0" if False else "127.0.0.1:5019",
      "--upstream", f"http://127.0.0.1:{port}"],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

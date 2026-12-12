@@ -140,17 +140,45 @@ def _soft_shadow(size: tuple[int, int], rect, radius: float, blur: float,
     return layer.filter(ImageFilter.GaussianBlur(max(1.0, blur / 2)))
 
 
-# ---- 文字精渲染（PIL 出图；Hiragino W3/W6 + SF 兜底补缺字） ----
-_FONT_PATH = "/System/Library/Fonts/Hiragino Sans GB.ttc"
-_FACES = {"regular": 0, "bold": 2}
+# ---- 文字精渲染（PIL 出图；跨平台字体级联 + 缺字兜底） ----
+_FONT_CANDIDATES = {
+    "bold": [
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",   # macOS W6（index 2）
+        "C:/Windows/Fonts/msyhbd.ttc",                 # Windows 微软雅黑粗体
+        "C:/Windows/Fonts/seguisb.ttf",
+        "C:/Windows/Fonts/seguisym.ttf",               # ⚙ ↔ 等符号
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    ],
+    "regular": [
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",   # macOS W3（index 0）
+        "C:/Windows/Fonts/msyh.ttc",                   # Windows 微软雅黑
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/seguisym.ttf",               # ⚙ ↔ 等符号
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ],
+}
+_FACES = {"regular": 0, "bold": 2}   # Hiragino ttc 的字面索引；其它字体一律 0
 _font_cache: dict = {}
 
 
 def _font(size: int, weight: str = "regular"):
     key = (int(size), weight)
     if key not in _font_cache:
-        _font_cache[key] = ImageFont.truetype(
-            _FONT_PATH, int(size), index=_FACES.get(weight, 0))
+        fnt = None
+        for path in _FONT_CANDIDATES.get(weight, _FONT_CANDIDATES["regular"]):
+            try:
+                idx = _FACES.get(weight, 0) if "Hiragino" in path else 0
+                fnt = ImageFont.truetype(path, int(size), index=idx)
+                break
+            except Exception:
+                continue
+        if fnt is None:
+            try:
+                fnt = ImageFont.load_default()
+            except Exception:
+                fnt = None
+        _font_cache[key] = fnt
     return _font_cache[key]
 
 
@@ -167,10 +195,15 @@ def _sf_font(size: int):
 def _sym_font(size: int):
     key = ("sym", int(size))
     if key not in _font_cache:
-        try:
-            _font_cache[key] = ImageFont.truetype("/System/Library/Fonts/Apple Symbols.ttf", int(size))
-        except Exception:
-            _font_cache[key] = _sf_font(size)
+        fnt = None
+        for path in ("/System/Library/Fonts/Apple Symbols.ttf",
+                     "C:/Windows/Fonts/seguisym.ttf"):
+            try:
+                fnt = ImageFont.truetype(path, int(size))
+                break
+            except Exception:
+                continue
+        _font_cache[key] = fnt if fnt is not None else _sf_font(size)
     return _font_cache[key]
 
 

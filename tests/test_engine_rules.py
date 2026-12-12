@@ -63,8 +63,10 @@ def run_case(name, l_size, l_mtime, r_size, r_mtime, expect):
 
 now = time.time()
 ok = True
-# 1) 同名同修改时间、大小不同 → 零传输
-ok &= run_case("同名同时间→跳过", 100, now, 999, now + 1, [])
+# 1) 同名同修改时间、大小相同 → 零传输跳过（安全语义：大小也必须一致，
+#    否则「同步后 2.5 秒内改文件」会被误判同一份而丢改动）
+ok &= run_case("同名同时间同大小→跳过", 100, now, 100, now + 1, [])
+ok &= run_case("同名同时间异大小→上传", 100, now, 999, now + 1, ["upload"])
 # 2) 两边都变、本地较新 → upload 覆盖，无留档
 ok &= run_case("本地较新→覆盖远端", 200, now + 100, 300, now, ["upload"])
 # 3) 两边都变、远端较新 → download 覆盖，无留档

@@ -219,9 +219,9 @@ class Upstream:
         if conn is None:
             if self.tls:
                 conn = http.client.HTTPSConnection(self.host, self.port,
-                                                   context=self.ctx, timeout=60)
+                                                   context=self.ctx, timeout=15)
             else:
-                conn = http.client.HTTPConnection(self.host, self.port, timeout=60)
+                conn = http.client.HTTPConnection(self.host, self.port, timeout=15)
             _local.conn = conn
         try:
             conn.request(method, path, body=body, headers=headers)
@@ -230,9 +230,9 @@ class Upstream:
             conn.close()
             if self.tls:
                 conn = http.client.HTTPSConnection(self.host, self.port,
-                                                   context=self.ctx, timeout=60)
+                                                   context=self.ctx, timeout=15)
             else:
-                conn = http.client.HTTPConnection(self.host, self.port, timeout=60)
+                conn = http.client.HTTPConnection(self.host, self.port, timeout=15)
             _local.conn = conn
             conn.request(method, path, body=body, headers=headers)
             return conn.getresponse()
@@ -255,16 +255,47 @@ class Handler(BaseHTTPRequestHandler):
         return resp.read()
 
     def _expand(self, root_path: str, auth: str) -> bytes:
+        """Depth:infinity 就地展开。
+
+        加固：有界并发（8 线程）、深度上限 32、条目上限 5 万、
+        visited 防环（URL 归一化 + 本地 realpath 双保险，防软链接成环跑飞）。
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from urllib.parse import unquote
+
+        MAX_DEPTH = 32
+        MAX_ENTRIES = 50000
+        WORKERS = 8
+
         responses: list[bytes] = []
-        queue = [root_path]
-        seen = 0
-        while queue:
-            path = queue.pop(0)
+        seen_paths: set[str] = set()
+        seen_real: set[str] = set()
+
+        def norm(p: str) -> str:
+            p = p.split("#", 1)[0].split("?", 1)[0]
+            t = p.strip("/")
+            return "/" + t if t else "/"
+
+        def visit(p: str) -> bool:
+            key = norm(p)
+            if key in seen_paths:
+                return False
+            seen_paths.add(key)
+            real = os.path.realpath(unquote(key))
+            if real in seen_real:
+                return False
+            seen_real.add(real)
+            return True
+
+        def fetch_dir(job: tuple[str, int]) -> tuple[list[bytes], list[tuple[str, int]]]:
+            path, depth = job
             try:
                 raw = self._propfind_one(path, auth)
                 doc = ET.fromstring(raw)
             except Exception:
-                continue
+                return [], []
+            resp_bytes: list[bytes] = []
+            children: list[tuple[str, int]] = []
             for el in list(doc):
                 if not el.tag.endswith("}response"):
                     continue
@@ -273,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                     if c.tag.endswith("}href") and c.text:
                         href = c.text
                         break
-                responses.append(ET.tostring(el, encoding="utf-8"))
+                resp_bytes.append(ET.tostring(el, encoding="utf-8"))
                 if href is None:
                     continue
                 is_col = any(
@@ -281,10 +312,20 @@ class Handler(BaseHTTPRequestHandler):
                     for p in el.iter() if p.tag.endswith("}resourcetype")
                     for gc in list(p)
                 )
-                if is_col and href.rstrip("/") != root_path.rstrip("/") \
-                        and seen < 20000:
-                    seen += 1
-                    queue.append(href)
+                if is_col and norm(href) != norm(root_path) and depth < MAX_DEPTH:
+                    children.append((href, depth + 1))
+            return resp_bytes, children
+
+        frontier: list[tuple[str, int]] = [(root_path, 0)]
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            while frontier and len(responses) < MAX_ENTRIES:
+                jobs = [j for j in frontier if visit(j[0])]
+                frontier = []
+                if not jobs:
+                    break
+                for resp_bytes, children in pool.map(fetch_dir, jobs):
+                    responses.extend(resp_bytes)
+                    frontier.extend(children)
         merged = (b'<?xml version="1.0" encoding="utf-8"?>'
                   b'<D:multistatus xmlns:D="DAV:">' + b"".join(responses) +
                   b'</D:multistatus>')
@@ -295,24 +336,35 @@ class Handler(BaseHTTPRequestHandler):
     def _auth(self) -> str:
         return self.headers.get("Authorization", "")
 
+    def _rewrite_destination(self, dest: str) -> str:
+        """Destination 主机 → 上游（保留路径）。"""
+        from urllib.parse import urlparse, urlunparse
+
+        d = urlparse(dest)
+        scheme = "https" if self.upstream.tls else "http"
+        port = self.upstream.port
+        netloc = self.upstream.host if (scheme == "https" and port == 443) or \
+            (scheme == "http" and port == 80) else f"{self.upstream.host}:{port}"
+        return urlunparse((scheme, netloc, d.path, d.params, d.query, d.fragment))
+
     def do_PROPFIND(self) -> None:  # noqa: N802
         depth = (self.headers.get("Depth") or "infinity").strip().lower()
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(length)
+        body = self.rfile.read(length) if length else None
         if depth == "infinity":
             try:
-                body = self._expand(self.path, self._auth())
+                body2 = self._expand(self.path, self._auth())
             except Exception as e:
                 self.send_error(502, f"expand failed: {e}")
                 return
             self.send_response(207)
             self.send_header("Content-Type", 'application/xml; charset="utf-8"')
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(body2)))
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(body2)
             return
-        self._proxy()
+        # body 已消费，必须传给 _proxy，否则它会二次读取而永久阻塞
+        self._proxy(body=body)
 
     def do_GET(self) -> None:      # noqa: N802
         if self.path.startswith("/__changes"):
@@ -359,11 +411,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._proxy()
 
-    def _proxy(self) -> None:
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length) if length else None
+    def _proxy(self, body: bytes | None = None) -> None:
+        if body is None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else None
         headers = {k: v for k, v in self.headers.items()
                    if k.lower() not in HOP and k.lower() != "host"}
+        # MOVE/COPY 的 Destination 是客户端眼里的绝对地址（:5010），
+        # 必须重写成上游地址，否则 nginx 视为跨主机移动直接 400
+        if self.command in ("MOVE", "COPY"):
+            for key in ("Destination", "destination"):
+                if key in headers:
+                    headers[key] = self._rewrite_destination(headers[key])
+                    break
         try:
             resp = self.upstream.request(self.command, self.path, body, headers)
         except Exception as e:

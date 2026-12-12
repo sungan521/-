@@ -9,6 +9,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+_DEPLOY_PY = __import__("pathlib").Path(__file__).resolve().parents[1] / "deploy" / "minas_dav_expand.py"
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
 
 ok = True
@@ -21,10 +22,10 @@ def check(name, cond):
 
 
 # ---- 1) ChangeLog 语义 ----
-sys.path.insert(0, "/Users/zelda/nas-sync/deploy")
+sys.path.insert(0, str(_DEPLOY_PY.parent))
 import importlib.util
 spec = importlib.util.spec_from_file_location(
-    "expander", "/Users/zelda/nas-sync/deploy/minas_dav_expand.py")
+    "expander", str(_DEPLOY_PY))
 exp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(exp)
 
@@ -51,7 +52,7 @@ watch_root = Path(tempfile.mkdtemp())
 (watch_root / "dir1" / "x.txt").write_text("x")
 
 adapter = subprocess.Popen(
-    [sys.executable, "/Users/zelda/nas-sync/deploy/minas_dav_expand.py",
+    [sys.executable, str(_DEPLOY_PY),
      "--listen", "127.0.0.1:5021",
      "--upstream", "http://127.0.0.1:9",      # 无上游，变更通道不依赖它
      "--watch", str(watch_root)],
