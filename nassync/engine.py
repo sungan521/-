@@ -56,6 +56,9 @@ class SyncReport:
     actions: list[SyncAction] = field(default_factory=list)
     error: str | None = None
     deleted_blocked: int = 0   # 被批量删除保险丝拦下的删除数
+    incomplete: bool = False   # 任一端扫描不完整（应尽快补扫）
+    total_files: int = 0       # 本地文件总数（界面上报用）
+    total_bytes: int = 0       # 本地占用字节
 
     def summary(self) -> str:
         if self.error:
@@ -163,6 +166,11 @@ class SyncEngine:
 
         if not allow_deletes:
             log.warning("扫描不完整（本地=%s 远端=%s），本轮暂停删除操作", local_ok, remote_ok)
+        if not (local_ok and remote_ok):
+            report.incomplete = True
+
+        report.total_files = len(local)
+        report.total_bytes = sum(v[0] for v in local.values())
 
         state = self.db.load(pid)
 

@@ -1,35 +1,33 @@
-"""全局设计令牌 v2（大厂质感：深空底色 + 分层表面 + 薄荷渐变主色）。
+"""全局设计令牌 v3（流霞粉紫 · 浮空真玻璃）。
 
-参考 Linear / Apple HIG 的设计语言：
-- 更深的背景、更轻的表面层差，靠细腻的描边和留白建立层级
-- 强调色只用在最关键的一两个动作上
-- 字阶拉大对比：展示级 / 标题 / 正文 / 辅助 / 标签
+设计稿：design-demos/第二季-静态真玻璃.html（B）——
+粉雪底 + 珊瑚→品红→紫渐变 + 白粉卡片 + 粉玻璃导航；静态无装饰动效。
 """
 
 import sys
 
-# ---- 色板（带蓝灰底调，避免死黑死灰） ----
-BG = "#0F1214"          # 窗口底：深空
-SURFACE = "#171A1D"     # 卡片
-SURFACE_2 = "#1E2226"   # 行/胶囊
-SURFACE_3 = "#272C31"   # hover
-BORDER = "#252A2E"      # 描边
-BORDER_LIGHT = "#31373D"  # 亮描边（按钮/输入框）
+# ---- 色板（粉紫族：底/面/线/字同族不同明度） ----
+BG = "#FBEFF5"          # 窗口底：粉雪
+SURFACE = "#FFFFFF"     # 卡片
+SURFACE_2 = "#FDF3F8"   # 行/胶囊
+SURFACE_3 = "#F7E4F0"   # hover
+BORDER = "#F0D8E8"      # 描边
+BORDER_LIGHT = "#E8C8DE"  # 亮描边（按钮/输入框）
 
-TEXT = "#F2F5F7"        # 主文字
-TEXT_2 = "#9BA4AB"      # 次文字
-TEXT_3 = "#67707A"      # 弱文字/占位
+TEXT = "#46203E"        # 主文字（深梅）
+TEXT_2 = "#9A6B8D"      # 次文字
+TEXT_3 = "#B98FAD"      # 弱文字/占位
 
-ACCENT = "#5EEAD4"      # 薄荷主色
-ACCENT_2 = "#2DD4BF"    # 渐变尾色
-ACCENT_HOVER = "#7DF3E1"
-ACCENT_INK = "#062A22"  # 强调色上的文字
-ACCENT_SOFT = "#132B27"  # 强调色的低调底
+ACCENT = "#E858A8"      # 品红主色
+ACCENT_2 = "#8B5CF6"    # 渐变尾色（紫）
+ACCENT_HOVER = "#F06BB4"
+ACCENT_INK = "#FFFFFF"  # 强调色上的文字
+ACCENT_SOFT = "#FBE2F0"  # 强调色的低调底
 
-DANGER = "#FF7A85"
-DANGER_HOVER = "#E5484D"
-DANGER_SOFT = "#2E1D20"
-WARN = "#FFC857"
+DANGER = "#E5484D"
+DANGER_HOVER = "#C93A3F"
+DANGER_SOFT = "#FCE4E6"
+WARN = "#E8963A"
 
 # ---- 圆角 ----
 RADIUS_SM = 8
@@ -47,7 +45,15 @@ BODY = (FONT_FAMILY, 12)               # 正文
 BODY_SM = (FONT_FAMILY, 11)            # 辅助
 LABEL = (FONT_FAMILY, 10)              # 标签/徽标
 
-# ---- 间距（4pt 节奏） ----
+# ---- 字阶（对齐 Apple HIG：macOS 正文 13pt、下限 10pt、字重只用 Regular/Semibold/Bold） ----
+T_TITLE = (FONT_FAMILY, 22, "bold")     # 状态大标题（SF Display 区）
+T_HEAD = (FONT_FAMILY, 15, "bold")      # 区块标题 / 状态值
+T_BODY_B = (FONT_FAMILY, 12, "bold")    # 正文强调 / 卡片标题（mac 默认 13pt）
+T_BODY = (FONT_FAMILY, 12)              # 正文
+T_CAP = (FONT_FAMILY, 10)               # 辅助说明（Caption）
+T_MICRO = (FONT_FAMILY, 9)             # 徽标 / 次级标签（HIG 下限）
+
+# ---- 间距（8pt 网格） ----
 SPACE_XS = 4
 SPACE_SM = 8
 SPACE_MD = 12

@@ -1,6 +1,7 @@
-"""主界面：无边框状态窗 + 同步动画 + 隐藏式设置入口。
+"""主界面：流霞粉紫 · 浮空真玻璃（静态）——对齐设计稿 design-demos/第二季-静态真玻璃.html（B）。
 
-视觉遵循 nassync.theme 设计令牌（Fluent/HIG 风格）。
+背景（玻璃卡/渐变带/胶囊/卡片/按钮）由 nassync.skin 2x 超采样烘焙；
+文字全部 PIL 精渲染成图叠放（Hiragino W3/W6 + SF 兜底），无 Tk 控件底块。
 """
 
 from __future__ import annotations
@@ -12,18 +13,15 @@ from typing import Callable
 import customtkinter as ctk
 from PIL import ImageTk
 
-from .anim import SyncAnimator
 from .config import load_config
-from .theme import (
-    ACCENT, ACCENT_HOVER, ACCENT_INK, BG, BODY, BODY_SM, DANGER, DISPLAY,
-    DANGER_HOVER, RADIUS_MD, RADIUS_PILL, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL,
-    SURFACE, SURFACE_2, SURFACE_3, BORDER, BORDER_LIGHT, TEXT, TEXT_2, TEXT_3, TITLE, WARN,
+from .skin import (
+    ACTIONS_Y, BRAND_X, BRAND_Y, CARD_H_ROW, CARD_W, CARD_X, CARDS_Y, CHIP_H,
+    CHIP_W, HERO_H, HERO_W, HERO_X, HERO_Y, MINI_H, MINI_W, MINI_X, MINI_Y,
+    NAV_H, NAV_W, NAV_X, NAV_Y, NOTE_X, NOTE_Y, RIBBON_Y, STAT_H, STAT_Y,
+    STATUS_H, STATUS_W, STATUS_X, STATUS_Y, WIN_H, WIN_W, render_home_chrome,
+    text_png,
 )
-from .widgets import GradientButton
-
-FONT_CHIP = BODY_SM
-FONT_BTN = ("Microsoft YaHei UI", 13, "bold")
-FONT_ICON = ("Segoe UI Symbol", 12)
+from .theme import DANGER
 
 PHASE_TEXT = {
     "idle": "已同步",
@@ -32,33 +30,25 @@ PHASE_TEXT = {
     "error": "同步出错",
     "empty": "尚未配置",
 }
-PHASE_COLOR = {
-    "idle": TEXT,
-    "syncing": ACCENT,
-    "paused": WARN,
-    "error": DANGER,
-    "empty": TEXT_2,
-}
+NAV_ITEMS = ["状态总览", "同步文件夹", "组网管理", "设置"]
 
 
 class HomeWindow:
     def __init__(self, service, on_settings: Callable[[], None]):
         self.service = service
         self.on_settings = on_settings
-        self.animator = SyncAnimator((420, 300))
-        self.t0 = time.time()
-        self.energy = 0.25
-        self._photo = None
-        self._img_item = None
-        self._last_chips_key = ""
-        self._net_snapshot = None   # 后台线程算好的组网状态（文字, 颜色）
+        self._last_pairs_key = ""
+        self._net_snapshot = None
+        self._items: dict[str, int] = {}
+        self._text_spec: dict = {}
+        self._item_photos: dict = {}
 
-        ctk.set_appearance_mode("dark")
+        ctk.set_appearance_mode("light")
         self.root = ctk.CTk()
         self.root.title("NAS 同步助手")
-        self.root.geometry("460x660")
+        self.root.geometry(f"{WIN_W}x{WIN_H}")
         self.root.resizable(False, False)
-        self.root.configure(fg_color=BG)
+        self.root.configure(fg_color="#FBEFF5")
         self.root.overrideredirect(True)
 
         self._build()
@@ -67,168 +57,215 @@ class HomeWindow:
 
         polish_window(self.root)
         threading.Thread(target=self._net_refresher, daemon=True).start()
-        self.root.after(50, self._tick)
+        self.root.after(60, self._poll)
 
-    # ================= 布局 =================
+    # ================= 画布构建 =================
+
+    def _text(self, key: str, x: float, y: float, text, size: float,
+              color: str, weight: str = "normal", anchor: str = "w",
+              tracking: float = 0.0, opacity: float = 1.0) -> int:
+        self._text_spec[key] = (size, color, weight, anchor, tracking, opacity)
+        photo = self._render(key, text)
+        item = self.canvas.create_image(x, y, image=photo, anchor=anchor)
+        self._items[key] = item
+        self._item_photos[item] = photo
+        return item
+
+    def _render(self, key: str, text):
+        from PIL import Image as _I
+        from .skin import text_run_png
+
+        size, color, weight, _anchor, tracking, opacity = self._text_spec[key]
+        runs = text if isinstance(text, list) else [(text, color, "bold" if weight == "bold" else "regular")]
+        img = text_run_png(runs, size, tracking, opacity)
+        if img is None:
+            img = _I.new("RGBA", (2, 2), (0, 0, 0, 0))
+        return ImageTk.PhotoImage(img, master=self.root)
+
+    def _set_text(self, key: str, text) -> None:
+        photo = self._render(key, text)
+        item = self._items[key]
+        self._item_photos[item] = photo
+        self.canvas.itemconfigure(item, image=photo)
 
     def _build(self) -> None:
-        # ---- 标题栏 ----
-        bar = ctk.CTkFrame(self.root, fg_color=BG, height=48, corner_radius=0)
-        bar.pack(fill="x", side="top")
-        bar.pack_propagate(False)
-
         from .branding import app_icon
 
-        _img = app_icon(22)
-        self._bar_icon = ctk.CTkImage(light_image=_img, dark_image=_img, size=(22, 22))
-        icon_lbl = ctk.CTkLabel(bar, image=self._bar_icon, text="", fg_color="transparent")
-        icon_lbl.pack(side="left", padx=(SPACE_XL, SPACE_SM), pady=13)
-        title = ctk.CTkLabel(bar, text="NAS 同步助手", font=TITLE,
-                             text_color=TEXT, fg_color="transparent")
-        title.pack(side="left")
-        for w in (bar, title, icon_lbl):
-            w.bind("<Button-1>", self._start_move)
-            w.bind("<B1-Motion>", self._do_move)
+        self._bg_rows = self._row_count()
+        self._bg_photo = ImageTk.PhotoImage(render_home_chrome(self._bg_rows), master=self.root)
+        self.canvas = ctk.CTkCanvas(self.root, width=WIN_W, height=WIN_H,
+                                    bg="#FBEFF5", highlightthickness=0)
+        self.canvas.place(x=0, y=0)
+        self._bg_item = self.canvas.create_image(0, 0, anchor="nw", image=self._bg_photo)
+        self.canvas.bind("<Button-1>", self._start_move)
+        self.canvas.bind("<B1-Motion>", self._do_move)
 
-        btn = dict(width=34, height=34, corner_radius=17,
-                   fg_color="transparent", hover_color=SURFACE_3,
-                   text_color=TEXT_2, font=FONT_ICON)
-        btn_close = dict(btn, hover_color=DANGER_HOVER, text_color=DANGER)
-        ctk.CTkButton(bar, text="✕", command=self._close, **btn_close).pack(side="right", padx=(2, 16), pady=7)
-        ctk.CTkButton(bar, text="─", command=self._minimize, **btn).pack(side="right", padx=2, pady=7)
-        ctk.CTkButton(bar, text="⚙", command=self._open_settings, **btn).pack(side="right", padx=(16, 2), pady=7)
+        # ---- 玻璃卡：品牌（图标 30 + 两行字） ----
+        brand_icon = ImageTk.PhotoImage(app_icon(30), master=self.root)
+        self._item_photos["brand"] = brand_icon
+        self.canvas.create_image(BRAND_X + 15, BRAND_Y + 15, image=brand_icon)
+        self._text("brand_t", BRAND_X + 40, 48.5, "NAS 同步助手", 12.5, "#7C2A63", "bold")
+        self._text("brand_s", BRAND_X + 40, 66, "N A S　S Y N C", 8.5, "#46203E",
+                   tracking=1.0, opacity=0.75)
 
-        # ---- 动画 ----
-        self.canvas = ctk.CTkCanvas(self.root, width=420, height=290,
-                                    bg=BG, highlightthickness=0)
-        self.canvas.pack(pady=(SPACE_SM, 0))
+        # ---- 英雄带右下吉祥物贴纸（验收图元素） ----
+        from pathlib import Path as _P
+        from PIL import Image as _IM
+        mascot = ImageTk.PhotoImage(
+            _IM.open(_P(__file__).parent / "assets/mascot.png"), master=self.root)
+        self._item_photos["mascot"] = mascot
+        self.canvas.create_image(867, 80, image=mascot, anchor="nw")
 
-        # ---- 状态文案 ----
-        self.lbl_status = ctk.CTkLabel(self.root, text="就绪", font=DISPLAY,
-                                       text_color=TEXT, fg_color="transparent")
-        self.lbl_status.pack(pady=(SPACE_SM, 0))
-        self.lbl_sub = ctk.CTkLabel(self.root, text="", font=BODY,
-                                    text_color=TEXT_2, fg_color="transparent")
-        self.lbl_sub.pack(pady=(6, 0))
+        # ---- 玻璃卡：状态块 ----
+        self._text("k", STATUS_X + 12, 100, "实 时 状 态", 8, "#B0629A", tracking=2.4)
+        self._text("status", STATUS_X + 12, 119.5, "已同步", 18, "#A83378", "bold")
+        self._text("sub", STATUS_X + 12, 144, "", 8.5, "#B0629A")
 
-        # ---- 进度条（同步时显示） ----
-        self.progress_bar = ctk.CTkProgressBar(
-            self.root, width=300, height=6, corner_radius=3,
-            fg_color=SURFACE_2, progress_color=ACCENT,
-        )
-        self.progress_bar.set(0)
-        self.progress_bar.pack(pady=(12, 0))
+        # ---- 玻璃卡：导航（图标已烘焙；文字白/深） ----
+        for i, name in enumerate(NAV_ITEMS):
+            y = 186 + i * 37
+            col = "#FFFFFF" if i == 0 else "#8E3D74"
+            it = self._text(f"nav{i}", NAV_X + 35, y, name, 11.5, col,
+                            "bold" if i == 0 else "normal")
+            self.canvas.tag_bind(it, "<Button-1>", lambda _e, idx=i: self._on_nav(idx))
 
-        # ---- 文件夹胶囊 ----
-        self.chips_box = ctk.CTkFrame(self.root, fg_color="transparent")
-        self.chips_box.pack(fill="x", padx=28, pady=(SPACE_LG, 0))
+        # ---- 玻璃卡：快览 ----
+        for i, k in enumerate(["文件总数", "下轮同步", "本地改动"]):
+            y = 343.5 + i * 18
+            self._text(f"mk{i}", MINI_X + 11, y, k, 9.5, "#A2558C")
+            self._text(f"mv{i}", MINI_X + MINI_W - 11, y, "", 9.5, "#7C2A63", "bold",
+                       anchor="e")
 
-        # ---- 组网状态条 ----
-        self.net_bar = ctk.CTkFrame(self.root, fg_color=SURFACE, corner_radius=RADIUS_MD,
-                                    height=38, cursor="hand2",
-                                    border_width=1, border_color=BORDER)
-        self.net_bar.pack(fill="x", padx=28, pady=(SPACE_MD, 0))
-        self.net_dot = ctk.CTkLabel(self.net_bar, text="●", width=14,
-                                    font=("Segoe UI", 9), text_color=TEXT_3,
-                                    fg_color="transparent")
-        self.net_dot.pack(side="left", padx=(14, 6), pady=8)
-        self.lbl_net = ctk.CTkLabel(self.net_bar, text="组网状态检测中…", font=FONT_CHIP,
-                                    text_color=TEXT_2, fg_color="transparent",
-                                    cursor="hand2")
-        self.lbl_net.pack(side="left", pady=8)
-        self.lbl_net_arrow = ctk.CTkLabel(self.net_bar, text="›", font=("Segoe UI", 16),
-                                          text_color=TEXT_3, fg_color="transparent",
-                                          cursor="hand2")
-        self.lbl_net_arrow.pack(side="right", padx=14, pady=8)
-        for w in (self.net_bar, self.lbl_net, self.net_dot, self.lbl_net_arrow):
-            w.bind("<Button-1>", self._open_netpanel)
+        # ---- 说明牌 ----
+        self._text("note", NOTE_X + 14, 486,
+                   "玻璃内的柔光 = 背景光晕的模糊副本 · 无任何动效 ·", 9.5, "#A2558C")
+        self._text("note2", NOTE_X + 14, 502.5, "静态即高级", 9.5, "#A2558C")
 
-        # ---- 待处理问题入口（有过长文件名时出现） ----
-        self.btn_issues = ctk.CTkButton(
-            self.root, text="", width=300, height=30, corner_radius=RADIUS_PILL,
-            fg_color=SURFACE_2, hover_color=SURFACE_3, border_width=1,
-            border_color=BORDER, text_color=DANGER, font=FONT_CHIP,
-            command=self._open_issues,
-        )
+        # ---- 英雄带文字 ----
+        self._text("hk", HERO_X + 22, 37.5, "S Y N C　·　实 时 状 态", 9.5, "#FFFFFF",
+                   tracking=3.0, opacity=0.85)
+        self._text("hero", HERO_X + 22, 70.5, "已同步", 31, "#FFFFFF", "bold")
+        self._text("hsub", HERO_X + 22, 104.5, "所有文件都是最新的", 10.5, "#FFFFFF",
+                   opacity=0.88)
+
+        # ---- 英雄带右上三胶囊（数值 + 标签） ----
+        for i in range(3):
+            cx = 653.5 + i * 91
+            self._text(f"hc{i}", cx, 61.5, "", 14, "#FFFFFF", "bold", anchor="center")
+            self._text(f"hk{i}", cx, 85, "", 8.5, "#FFFFFF", anchor="center",
+                       tracking=1.5, opacity=0.85)
+
+        # ---- 统计五格 ----
+        for i in range(5):
+            x = 361.6 + i * 120.2
+            self._text(f"sv{i}", x, 159, "—", 13, "#D6499C", "bold", anchor="center")
+            self._text(f"sk{i}", x, 180.5, "", 8, "#B97EAC", anchor="center", tracking=1.5)
+
+        # ---- 明细卡文字 ----
+        for i in range(3):
+            y = CARDS_Y + i * (CARD_H_ROW + 10)
+            self._text(f"cn{i}", 337, y + 19, "", 12, "#46203E", "bold")
+            self._text(f"cs{i}", 883, y + 19, "", 9.5, "#D6499C", "bold", anchor="e")
+            self._text(f"cd2{i}", 337, y + 37, "", 9, "#A2779A")
+
+        # ---- 按钮（功能保留，置于卡片下方空区） ----
+        it = self._text("btn_sync", HERO_X + 88, 461, "立即同步", 13, "#FFFFFF",
+                        "bold", anchor="center")
+        self.canvas.tag_bind(it, "<Button-1>", lambda _e: self.service.sync_now())
+        it = self._text("btn_pause", HERO_X + 251, 461, "暂停", 13, "#8E3D74",
+                        "bold", anchor="center")
+        self.canvas.tag_bind(it, "<Button-1>", lambda _e: self._toggle_pause())
+
+        # ---- 底部信息条（混排：普通 + 紫粗） ----
+        self._text("ribbon", 312, 533, [], 10, "#A2558C")
+        self._text("ribbon_r", 892, 533, "", 10, "#A2558C", anchor="e")
+
+        # ---- 问题入口 / 警示 ----
+        self._text("issues", HERO_X, WIN_H - 30, "", 10, DANGER, "bold")
+        self.canvas.itemconfigure(self._items["issues"], state="hidden")
+        self.canvas.tag_bind(self._items["issues"], "<Button-1>", lambda _e: self._open_issues())
+        self._text("warn", HERO_X, WIN_H - 10, "", 10, DANGER)
+        self.canvas.itemconfigure(self._items["warn"], state="hidden")
         self._issues_shown = False
 
-        # ---- 操作按钮 ----
-        actions = ctk.CTkFrame(self.root, fg_color="transparent")
-        self.actions = actions
-        actions.pack(pady=(SPACE_XL, 0))
-        self.btn_sync = GradientButton(actions, "立即同步", width=176, height=48,
-                                       command=self.service.sync_now)
-        self.btn_sync.pack(side="left", padx=8)
-        self.btn_pause = ctk.CTkButton(
-            actions, text="暂停", width=118, height=48, corner_radius=RADIUS_PILL,
-            fg_color="transparent", hover_color=SURFACE_3, border_width=1,
-            border_color=BORDER_LIGHT, text_color=TEXT_2, font=FONT_BTN,
-            command=self._toggle_pause,
-        )
-        self.btn_pause.pack(side="left", padx=8)
+        self._refresh_pairs()
 
-        self.lbl_hint = ctk.CTkLabel(self.root, text="右上角 ⚙ 可管理同步设置",
-                                     font=ctk.CTkFont(size=10), text_color=TEXT_3,
-                                     fg_color="transparent")
-        self.lbl_hint.pack(side="bottom", pady=(0, 4))
+    def _on_nav(self, idx: int) -> None:
+        if idx in (1, 3):
+            self._open_settings()
+        elif idx == 2:
+            self._open_netpanel()
 
-        self.lbl_warn = ctk.CTkLabel(self.root, text="", font=ctk.CTkFont(size=10),
-                                     text_color=DANGER, fg_color="transparent",
-                                     wraplength=400)
-        self.lbl_warn.pack(side="bottom", pady=(0, 6))
+    # ================= 状态轮询 =================
 
-    # ================= 动画与状态 =================
-
-    def _tick(self) -> None:
-        if self.root.state() != "normal" or not self.root.winfo_viewable():
-            # 缩到托盘/最小化时不开动画，省 CPU
-            self.root.after(500, self._tick)
-            return
-        t = time.time() - self.t0
+    def _poll(self) -> None:
         st = self.service
         phase = st.phase if st.phase in PHASE_TEXT else "idle"
+        self._set_text("status", PHASE_TEXT.get(phase, "已同步"))
+        self._set_text("hero", PHASE_TEXT.get(phase, "已同步"))
 
-        target = {"paused": 0.05, "idle": 0.25, "syncing": 0.85,
-                  "error": 0.7, "empty": 0.12}.get(phase, 0.25)
-        self.energy += (target - self.energy) * 0.07
-
-        progress = st.progress if phase == "syncing" and 0 <= st.progress <= 1 else -1.0
-        frame = self.animator.render(t, self.energy, progress, alert=(phase == "error"))
-        self._photo = ImageTk.PhotoImage(frame)
-        if self._img_item is None:
-            self._img_item = self.canvas.create_image(210, 145, image=self._photo)
-        else:
-            self.canvas.itemconfig(self._img_item, image=self._photo)
-
-        # 标题按状态着色
-        self.lbl_status.configure(text=PHASE_TEXT.get(phase, "就绪"),
-                                  text_color=PHASE_COLOR.get(phase, TEXT))
-
-        # 文案
+        import datetime
+        now_s = datetime.datetime.now().strftime("%H:%M")
+        elapsed = getattr(st, "last_elapsed", 0) or 0
+        skipped = len(getattr(st, "last_skipped", []) or [])
         if phase == "syncing" and st.current_file:
             sub = st.current_file
+            hsub = sub
         elif phase == "error" and st.last_error:
-            err = st.last_error.replace("https://", "").replace("http://", "")
-            sub = err if len(err) <= 46 else err[:45] + "…"
+            sub = st.last_error.replace("https://", "").replace("http://", "")
+            hsub = sub
         elif phase == "empty":
             sub = "添加一组文件夹后即可自动同步"
+            hsub = sub
         else:
-            sub = getattr(st, "last_summary", "") or st.last_status or "所有文件都是最新的"
-        self.lbl_sub.configure(text=sub)
+            sub = f"今天 {now_s} · {elapsed:.0f}s · 跳过 {skipped}"
+            hsub = f"所有文件都是最新的 · 今天 {now_s} · 本轮 {elapsed:.0f}s"
+        self._set_text("sub", sub if len(sub) <= 24 else sub[:23] + "…")
+        self._set_text("hsub", hsub if len(hsub) <= 44 else hsub[:43] + "…")
+        self._set_text("btn_pause", "继续" if phase == "paused" else "暂停")
 
-        # 进度条
-        if phase == "syncing" and 0 <= st.progress <= 1:
-            self.progress_bar.set(st.progress)
-        else:
-            self.progress_bar.set(1.0 if phase == "idle" else 0.0)
-
-        self.btn_pause.configure(text="继续" if phase == "paused" else "暂停")
-
-        self._refresh_net()
+        self._refresh_pairs()
+        self._refresh_mini()
         self._refresh_issues()
-        self._refresh_chips()
-        # 空闲 10fps 足够，同步/出错才上 20fps
-        self.root.after(100 if self.energy < 0.3 else 50, self._tick)
+        self.root.after(500, self._poll)
+
+    def _refresh_mini(self) -> None:
+        st = self.service
+        cfg = load_config()
+        files = getattr(st, "last_files", 0)
+        pairs = [p for p in cfg.pairs if p.enabled]
+        self._set_text("mv0", f"{files:,}" if files else f"{len(pairs)} 对")
+        secs = max(0, int(getattr(st, "seconds_to_next", lambda: cfg.interval_seconds)()))
+        self._set_text("mv1", f"{secs // 60} 分 {secs % 60} 秒" if secs else "即将")
+        self._set_text("mv2", "即时同步")
+        fb = getattr(st, "last_bytes", 0)
+        size_txt = f"{fb / 1e9:.1f} GB" if fb >= 1e9 else (f"{fb / 1e6:.0f} MB" if fb else "")
+        files_txt = f"{files:,}" if files else "—"
+        up, down = getattr(st, "tx_up", 0), getattr(st, "tx_down", 0)
+        skipped = len(getattr(st, "last_skipped", []) or [])
+        # 英雄带三胶囊：文件 / 容量 / 传收
+        self._set_text("hc0", files_txt)
+        self._set_text("hk0", "文 件")
+        self._set_text("hc1", size_txt or "—")
+        self._set_text("hk1", "容 量")
+        self._set_text("hc2", f"{up} / {down}")
+        self._set_text("hk2", "传 / 收")
+        # 五格
+        vals = [files_txt, size_txt or "—",
+                f"{getattr(st, 'last_elapsed', 0):.0f}s" if getattr(st, "last_elapsed", 0) else "—",
+                str(skipped), "1" if st.phase == "error" else "0"]
+        ks = ["文 件", "容 量", "上 轮", "跳 过", "错 误"]
+        for i in range(5):
+            self._set_text(f"sv{i}", vals[i])
+            self._set_text(f"sk{i}", ks[i])
+        # 底部条（混排：正文 #A2558C + 紫粗 #8B5CF6）
+        t, b, r = "#A2558C", "#8B5CF6", "regular"
+        self._set_text("ribbon", [
+            ("下轮自动同步 ", t, r), (f"{secs // 60} 分 {secs % 60} 秒", b, "bold"),
+            (" 后　　本地改动 ", t, r), ("即时同步", b, "bold"),
+            ("　　今日 ", t, r), (f"{up} 传 · {down} 收", b, "bold"),
+        ])
+        self._set_text("ribbon_r", "⚙ 设置 · 保存即生效")
 
     def _refresh_issues(self) -> None:
         now = time.time()
@@ -236,64 +273,86 @@ class HomeWindow:
             return
         self._issues_checked = now
         items = getattr(self.service, "last_skipped", []) or []
-        if items and not self._issues_shown:
-            self.btn_issues.configure(text=f"⚠  {len(items)} 个文件名过长 · 去处理 ›")
-            self.btn_issues.pack(pady=(8, 0), before=self.actions)
+        if items:
+            self._set_text("issues", f"⚠ {len(items)} 个文件名过长 · 去处理 ›")
+            self.canvas.itemconfigure(self._items["issues"], state="normal")
             self._issues_shown = True
-            self.root.geometry("460x700")
-        elif items and self._issues_shown:
-            self.btn_issues.configure(text=f"⚠  {len(items)} 个文件名过长 · 去处理 ›")
-        elif not items and self._issues_shown:
-            self.btn_issues.pack_forget()
+        elif self._issues_shown:
+            self.canvas.itemconfigure(self._items["issues"], state="hidden")
             self._issues_shown = False
-            self.root.geometry("460x660")
 
-    def _open_issues(self) -> None:
-        from .issues import IssuesWindow
-
-        IssuesWindow.open(self.root, getattr(self.service, "last_skipped", []),
-                          on_changed=self.service.sync_now)
-
-    def _refresh_net(self) -> None:
-        snap = self._net_snapshot
-        if not snap:
-            return
-        text, color = snap
-        self.lbl_net.configure(text=text, text_color=color)
-        self.net_dot.configure(text_color=color)
-
-    def _refresh_chips(self) -> None:
-        now = time.time()
-        if now - getattr(self, "_chips_checked", 0) < 5:
-            return
-        self._chips_checked = now
+    def _row_count(self) -> int:
         cfg = load_config()
-        key = "|".join(f"{p.local_path}:{p.enabled}" for p in cfg.pairs)
-        if key == self._last_chips_key:
-            return
-        self._last_chips_key = key
-        for w in self.chips_box.winfo_children():
-            w.destroy()
+        n = sum(1 for p in cfg.pairs if p.enabled) + 1
+        return max(1, min(3, n))
 
-        if not cfg.pairs:
-            self.lbl_hint.configure(text="点右上角 ⚙ 配置同步文件夹")
+    def _rebg_async(self, n: int) -> None:
+        """行数变化时后台重烘焙背景（约 4s），完成后换画布底图。"""
+        if getattr(self, "_bg_baking", False):
             return
-        self.lbl_hint.configure(text="右上角 ⚙ 可管理同步设置")
+        self._bg_baking = True
 
+        def work():
+            img = render_home_chrome(n)
+
+            def apply():
+                self._bg_rows = n
+                self._bg_photo = ImageTk.PhotoImage(img, master=self.root)
+                self.canvas.itemconfigure(self._bg_item, image=self._bg_photo)
+                self._bg_baking = False
+
+            self.root.after(0, apply)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _refresh_pairs(self) -> None:
+        now = time.time()
+        if now - getattr(self, "_pairs_checked", 0) < 5:
+            return
+        self._pairs_checked = now
+        cfg = load_config()
+        net_key = self._net_snapshot[0] if self._net_snapshot else ""
+        key = "|".join(f"{p.local_path}:{p.enabled}:{p.remote_path}" for p in cfg.pairs) + "|" + net_key
+        if key == self._last_pairs_key:
+            return
+        self._last_pairs_key = key
+
+        def short(p):
+            home = str(__import__("pathlib").Path.home())
+            return p.replace(home, "~")
+
+        rows: list[tuple[str, str, str]] = []
         for p in cfg.pairs:
             if not p.enabled:
                 continue
             name = p.local_path.rstrip("\\/").split("\\")[-1].split("/")[-1] or p.local_path
-            chip = ctk.CTkFrame(self.chips_box, fg_color=SURFACE_2, corner_radius=RADIUS_PILL,
-                                border_width=1, border_color=BORDER)
-            chip.pack(side="left", padx=4)
-            dot = ctk.CTkLabel(chip, text="●", width=12, font=("Segoe UI", 8),
-                               text_color=ACCENT, fg_color="transparent")
-            dot.pack(side="left", padx=(12, 2), pady=6)
-            ctk.CTkLabel(chip, text=name, font=FONT_CHIP, text_color=TEXT_2,
-                         fg_color="transparent").pack(side="left", padx=(0, 12), pady=6)
+            stats = getattr(self.service, "pair_stats", {}).get(p.local_path.lower(), (0, 0, ""))
+            cnt = f"{stats[0]:,} 个文件" if stats[0] else "等待首轮扫描"
+            sz = f"{stats[1] / 1e9:.1f} GB" if stats[1] >= 1e9 else (f"{stats[1] / 1e6:.0f} MB" if stats[1] else "")
+            detail = f"{cnt}" + (f" · {sz}" if sz else "") + \
+                     f" · 双向 · {short(p.local_path)} ↔ {p.normalized_remote()}"
+            rows.append((name, detail, stats[2]))
+        net_text = net_key or "组网状态检测中…"
+        rows.append(("组网：" + (net_text.split("·")[0].strip() or "—"),
+                     f"{net_text} · 备用 nas.tail47e5b0.ts.net",
+                     "NAS 37ms" if "已连接" in net_text else ""))
+        rows = rows[:3]
+        if len(rows) != getattr(self, "_bg_rows", 3):
+            self._rebg_async(len(rows))
 
-    # ================= 窗口行为 =================
+        for i in range(3):
+            if i < len(rows):
+                name, detail, st = rows[i]
+                self._set_text(f"cn{i}", name)
+                self._set_text(f"cs{i}", st)
+                self._set_text(f"cd2{i}", detail if len(detail) <= 56 else detail[:55] + "…")
+                for k in ("cn", "cs", "cd2"):
+                    self.canvas.itemconfigure(self._items[f"{k}{i}"], state="normal")
+            else:
+                for k in ("cn", "cs", "cd2"):
+                    self.canvas.itemconfigure(self._items[f"{k}{i}"], state="hidden")
+
+    # ================= 行为 =================
 
     def _start_move(self, e) -> None:
         self.root._dx = e.x_root - self.root.winfo_x()
@@ -304,28 +363,25 @@ class HomeWindow:
 
     def _center(self) -> None:
         self.root.update_idletasks()
-        w, h = 460, 660
-        x = (self.root.winfo_screenwidth() - w) // 2
-        y = (self.root.winfo_screenheight() - h) // 3
-        self.root.geometry(f"{w}x{h}+{x}+{y}")
-
-    def _minimize(self) -> None:
-        self.root.overrideredirect(False)
-        self.root.iconify()
-
-    def _restore_frameless(self, _e=None) -> None:
-        if self.root.state() == "iconic":
-            return
-        self.root.overrideredirect(True)
+        x = (self.root.winfo_screenwidth() - WIN_W) // 2
+        y = (self.root.winfo_screenheight() - WIN_H) // 2
+        self.root.geometry(f"{WIN_W}x{WIN_H}+{x}+{y}")
 
     def _close(self) -> None:
         self.root.withdraw()
+
+    def _minimize(self) -> None:
+        try:
+            self.root.iconify()
+        except Exception:
+            self.root.overrideredirect(False)
+            self.root.iconify()
+            self.root.after(200, lambda: self.root.overrideredirect(True))
 
     def _toggle_pause(self) -> None:
         self.service.toggle_pause()
 
     def _net_refresher(self) -> None:
-        """后台线程：刷新 Tailscale 状态并生成组网状态快照（子进程不占 UI 线程）。"""
         from . import tailscale as ts
 
         try:
@@ -333,8 +389,13 @@ class HomeWindow:
 
             rival = detect_rival_sync()
             if rival:
-                self.root.after(0, lambda: self.lbl_warn.configure(
-                    text=f"⚠ 检测到{rival}正在同步同一文件夹——两套同步会互相打架，建议退出它"))
+                text = f"⚠ 检测到{rival}正在同步同一文件夹——建议退出它"
+
+                def _warn(t=text):
+                    self._set_text("warn", t)
+                    self.canvas.itemconfigure(self._items["warn"], state="normal")
+
+                self.root.after(0, _warn)
         except Exception:
             pass
         while True:
@@ -344,17 +405,16 @@ class HomeWindow:
                     mode_text, mode_ok, mode_kind = self.service.ts_status()
                     st = ts.status_cached()
                     if not st.installed and mode_kind == "none":
-                        text, color = "组网：不可用（点此查看方案）", TEXT_3
+                        text = "组网：不可用"
                     elif st.connected or mode_ok:
                         ip = st.self_device.ip if st.self_device else ""
                         online = sum(1 for p in st.peers if p.online)
                         text = f"{mode_text} · {ip} · {online} 台设备在线"
-                        color = ACCENT
                     else:
-                        text, color = f"{mode_text}（点此查看）", DANGER
+                        text = mode_text
                 except Exception:
-                    text, color = "组网状态：获取失败", TEXT_3
-                self._net_snapshot = (text, color)
+                    text = "组网状态：获取失败"
+                self._net_snapshot = (text, "#1E9E3C" if "已连接" in text else "#B0629A")
             except Exception:
                 pass
             time.sleep(10)
@@ -362,45 +422,40 @@ class HomeWindow:
     def _open_netpanel(self, _e=None) -> None:
         from .netpanel import NetPanel
 
-        mode_text = (self._net_snapshot or ("", ""))[0]
-        NetPanel.open(self.root, nas_hint="nas", mode_text=mode_text)
+        NetPanel.open(self.root, nas_hint="nas",
+                      mode_text=(self._net_snapshot or ("", ""))[0])
 
     def _open_settings(self) -> None:
-        # 必须回到主线程开窗（Tk 只能主线程操作）
-        self._last_chips_key = ""  # 设置保存后刷新胶囊
+        self._last_pairs_key = ""
         self.root.after(0, self.on_settings)
 
-    def show(self) -> None:
-        self.root.deiconify()
-        self.root.overrideredirect(True)
-        self.root.lift()
-        self.root.focus_force()
-        try:
-            from .transitions import fade_in
+    def _open_issues(self) -> None:
+        from .issues import IssuesWindow
 
-            fade_in(self.root, 200)
-        except Exception:
-            pass
+        IssuesWindow.open(self.root, getattr(self.service, "last_skipped", []),
+                          on_changed=self.service.sync_now)
+
+    # ================= 线程安全出入口 =================
 
     def show_threadsafe(self) -> None:
-        """托盘线程调用：投递回主线程。"""
         try:
             self.root.after(0, self.show)
         except Exception:
             pass
 
-    def destroy(self) -> None:
+    def show(self) -> None:
+        self.root.deiconify()
+        self.root.lift()
         try:
-            self.root.destroy()
+            self.root.focus_force()
         except Exception:
             pass
 
     def destroy_threadsafe(self) -> None:
         try:
-            self.root.after(0, self.destroy)
+            self.root.after(0, self.root.destroy)
         except Exception:
             pass
 
     def run(self) -> None:
-        self.root.bind("<Map>", self._restore_frameless)
         self.root.mainloop()

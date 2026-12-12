@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>NAS 同步助手 · 第二季 · 左右布局</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: radial-gradient(1100px 520px at 22% -12%, #35303F 0%, #22202A 55%, #1A1821 100%);
+    font-family: "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    color: #EDEDF4; padding: 40px 32px 64px;
+  }
+  .page-title { font-size: 22px; font-weight: 600; }
+  .page-sub { font-size: 13px; color: #A8A8B4; margin: 8px 0 36px; line-height: 1.8; }
+  .block { margin-bottom: 44px; }
+  .dir-head { margin-bottom: 12px; }
+  .dir-name { font-size: 17px; font-weight: 600; }
+  .dir-tag { font-size: 12px; color: #A8A8B4; margin-top: 5px; line-height: 1.7; }
+  .dir-name .letter { display: inline-block; width: 22px; height: 22px; line-height: 22px;
+    text-align: center; border-radius: 7px; font-size: 12px; margin-right: 8px; vertical-align: 2px; }
+
+  /* ===== 窗口骨架：左右布局 ===== */
+  .win { width: 920px; height: 600px; border-radius: 18px; overflow: hidden; display: flex;
+    box-shadow: 0 34px 80px rgba(0,0,0,.55), 0 4px 16px rgba(0,0,0,.35); position: relative; }
+  .titlebar { position: absolute; top: 0; left: 0; right: 0; height: 42px; display: flex;
+    align-items: center; padding: 0 16px; z-index: 5; }
+  .lights { display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .win-title { font-size: 12.5px; font-weight: 600; margin-left: 14px; }
+  /* 左栏 */
+  .rail { width: 252px; flex: 0 0 auto; padding: 58px 18px 18px; display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .brand .bt { font-size: 13px; font-weight: 700; }
+  .brand .bs { font-size: 9px; opacity: .65; margin-top: 2px; letter-spacing: 1px; }
+  .rail .status { border-radius: 16px; padding: 16px 16px 14px; margin-bottom: 14px; }
+  .rail .status .k { font-size: 9px; letter-spacing: 2.5px; opacity: .75; }
+  .rail .status .big { font-size: 24px; font-weight: 700; margin-top: 6px; }
+  .rail .status .sub { font-size: 9.5px; opacity: .8; margin-top: 5px; }
+  .nav { display: flex; flex-direction: column; gap: 3px; }
+  .nav .item { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px;
+    border-radius: 10px; font-size: 12px; }
+  .nav .item .ic { width: 16px; height: 16px; border-radius: 5px; opacity: .95; }
+  .nav .item.on { font-weight: 600; }
+  .rail .mini { margin-top: auto; border-radius: 13px; padding: 12px 14px; }
+  .rail .mini .r { display: flex; justify-content: space-between; font-size: 10px; padding: 3px 0; }
+  .rail .mini .r b { font-weight: 600; }
+  /* 右侧 */
+  .main { flex: 1; padding: 58px 26px 20px; display: flex; flex-direction: column; min-width: 0; }
+  .mhead { display: flex; align-items: center; margin-bottom: 14px; }
+  .mhead h3 { font-size: 16px; font-weight: 700; }
+  .mhead .acts { margin-left: auto; display: flex; gap: 10px; }
+  .mhead .btn1 { height: 38px; padding: 0 22px; border-radius: 19px; font-size: 12.5px; font-weight: 600;
+    display: flex; align-items: center; }
+  .mhead .btn2 { height: 38px; padding: 0 18px; border-radius: 19px; font-size: 12px; display: flex; align-items: center; }
+  .stat4 { display: flex; gap: 10px; margin-bottom: 12px; }
+  .stat4 .s { flex: 1; border-radius: 13px; padding: 10px 12px; }
+  .stat4 .s b { display: block; font-size: 15px; }
+  .stat4 .s span { font-size: 9px; letter-spacing: 1.4px; opacity: .7; }
+  .card { border-radius: 14px; padding: 12px 16px; margin-bottom: 9px; }
+  .card .l1 { display: flex; align-items: center; font-size: 12.5px; font-weight: 600; }
+  .card .dot { width: 7px; height: 7px; border-radius: 50%; margin-right: 9px; }
+  .card .st { margin-left: auto; font-size: 9.5px; font-weight: 600; }
+  .card .l2 { margin-left: 16px; font-size: 9px; margin-top: 3px; opacity: .72; }
+  .mfoot { margin-top: auto; display: flex; justify-content: space-between; padding: 8px 4px 0; font-size: 10px; opacity: .75; }
+  .mfoot b { font-weight: 600; }
+
+  /* ---- A 极光紫玻璃 ---- */
+  .sA .win { background:
+      radial-gradient(520px 320px at 88% -10%, rgba(139,92,246,.34), transparent 60%),
+      radial-gradient(420px 320px at -6% 30%, rgba(34,211,238,.16), transparent 60%),
+      #14101E; }
+  .sA .titlebar { background: rgba(20,16,30,.5); border-bottom: 1px solid rgba(160,130,255,.16); }
+  .sA .lights i:nth-child(1){ background:#FF6B6B } .sA .lights i:nth-child(2){ background:#FFD166 } .sA .lights i:nth-child(3){ background:#6EE7B7 }
+  .sA .win-title { color: #CBB8F5; }
+  .sA .rail { background: rgba(255,255,255,.045); border-right: 1px solid rgba(167,139,250,.16); }
+  .sA .brand .bt { color: #EDE9FE; }
+  .sA .status { background: linear-gradient(160deg, rgba(139,92,246,.32), rgba(34,211,238,.14));
+    border: 1px solid rgba(167,139,250,.4); }
+  .sA .status .k { color: #A78BFA; }
+  .sA .status .big { background: linear-gradient(92deg,#E9D5FF,#A5F3FC); -webkit-background-clip: text;
+    background-clip: text; color: transparent; }
+  .sA .status .sub { color: #9D8FC4; }
+  .sA .nav .item { color: #A99BC8; }
+  .sA .nav .item.on { background: linear-gradient(100deg, rgba(124,58,237,.5), rgba(8,145,178,.35)); color: #fff; }
+  .sA .nav .item .ic { background: linear-gradient(135deg,#A78BFA,#22D3EE); }
+  .sA .mini { background: rgba(167,139,250,.12); border: 1px solid rgba(167,139,250,.25); }
+  .sA .mini .r { color: #9D8FC4; }
+  .sA .mini .r b { color: #DDD6FE; }
+  .sA .btn1 { background: linear-gradient(100deg,#7C3AED,#4F46E5 40%,#0891B2); color: #fff;
+    box-shadow: 0 12px 26px rgba(109,60,245,.5), inset 0 1px 0 rgba(255,255,255,.3); }
+  .sA .btn2 { background: rgba(167,139,250,.14); border: 1px solid rgba(167,139,250,.32); color: #C4B5FD; }
+  .sA .stat4 .s { background: rgba(167,139,250,.12); border: 1px solid rgba(167,139,250,.24); }
+  .sA .stat4 .s b { color: #DDD6FE; }
+  .sA .stat4 .s span { color: #8B7BB8; }
+  .sA .card { background: linear-gradient(180deg, rgba(255,255,255,.08), rgba(255,255,255,.035));
+    border: 1px solid rgba(167,139,250,.2); }
+  .sA .card .l1 { color: #EDE9FE; }
+  .sA .card .dot { background: linear-gradient(135deg,#A78BFA,#22D3EE); box-shadow: 0 0 9px rgba(139,92,246,.9); }
+  .sA .card .st { color: #6EE7B7; }
+  .sA .card .l2 { color: #8B7BB8; }
+  .sA .mfoot { color: #8B7BB8; }
+  .sA .mfoot b { color: #67E8F9; }
+
+  /* ---- B 流霞渐变 ---- */
+  .sB .win { background: #FFF6F8; color: #2A1B2E; }
+  .sB .titlebar { background: rgba(255,255,255,.75); border-bottom: 1px solid #F6E3EE; }
+  .sB .lights i:nth-child(1){ background:#FF6B6B } .sB .lights i:nth-child(2){ background:#FFD166 } .sB .lights i:nth-child(3){ background:#6EE7B7 }
+  .sB .win-title { color: #8B5CF6; }
+  .sB .rail {
+    background:
+      radial-gradient(300px 240px at 20% 0%, rgba(255,255,255,.28), transparent 60%),
+      linear-gradient(165deg, #FF7A6B 0%, #E858A8 45%, #8B5CF6 100%);
+  }
+  .sB .brand .bt { color: #fff; }
+  .sB .brand .bs { color: rgba(255,255,255,.8); }
+  .sB .status { background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.35); }
+  .sB .status .k { color: rgba(255,255,255,.85); }
+  .sB .status .big { color: #fff; }
+  .sB .status .sub { color: rgba(255,255,255,.85); }
+  .sB .nav .item { color: rgba(255,255,255,.82); }
+  .sB .nav .item.on { background: rgba(255,255,255,.25); color: #fff; }
+  .sB .nav .item .ic { background: rgba(255,255,255,.9); }
+  .sB .mini { background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.3); }
+  .sB .mini .r { color: rgba(255,255,255,.85); }
+  .sB .mini .r b { color: #fff; }
+  .sB .btn1 { background: linear-gradient(100deg,#FF7A6B,#E858A8 45%,#8B5CF6); color: #fff;
+    box-shadow: 0 12px 26px rgba(224,88,168,.4), inset 0 1px 0 rgba(255,255,255,.35); }
+  .sB .btn2 { background: #fff; border: 1px solid #F3D9EC; color: #8B5CF6; }
+  .sB .stat4 .s { background: #fff; box-shadow: 0 8px 20px rgba(180,60,130,.08); }
+  .sB .stat4 .s b { color: #E858A8; }
+  .sB .stat4 .s span { color: #A98BA6; }
+  .sB .card { background: #fff; box-shadow: 0 10px 24px rgba(180,60,130,.1); }
+  .sB .card .dot { background: linear-gradient(135deg,#FF7A6B,#8B5CF6); box-shadow: 0 0 8px rgba(224,88,168,.6); }
+  .sB .card .st { color: #E858A8; }
+  .sB .card .l2 { color: #9A7E96; }
+  .sB .mfoot { color: #A98BA6; }
+  .sB .mfoot b { color: #8B5CF6; }
+
+  /* ---- C 晴空轻瓷 ---- */
+  .sC .win { background: linear-gradient(180deg,#F2F7FF,#EAF1FC); color: #12213A; }
+  .sC .titlebar { background: rgba(255,255,255,.8); border-bottom: 1px solid #DCE8F8; }
+  .sC .lights i:nth-child(1){ background:#FF6B6B } .sC .lights i:nth-child(2){ background:#FFD166 } .sC .lights i:nth-child(3){ background:#6EE7B7 }
+  .sC .win-title { color: #2563EB; }
+  .sC .rail {
+    background:
+      radial-gradient(300px 240px at 20% 0%, rgba(255,255,255,.35), transparent 60%),
+      linear-gradient(165deg, #3B82F6 0%, #22D3EE 50%, #34D399 100%);
+  }
+  .sC .brand .bt { color: #fff; }
+  .sC .brand .bs { color: rgba(255,255,255,.82); }
+  .sC .status { background: rgba(255,255,255,.2); border: 1px solid rgba(255,255,255,.38); }
+  .sC .status .k { color: rgba(255,255,255,.88); }
+  .sC .status .big { color: #fff; }
+  .sC .status .sub { color: rgba(255,255,255,.88); }
+  .sC .nav .item { color: rgba(255,255,255,.85); }
+  .sC .nav .item.on { background: rgba(255,255,255,.28); color: #fff; }
+  .sC .nav .item .ic { background: rgba(255,255,255,.92); }
+  .sC .mini { background: rgba(255,255,255,.2); border: 1px solid rgba(255,255,255,.32); }
+  .sC .mini .r { color: rgba(255,255,255,.88); }
+  .sC .mini .r b { color: #fff; }
+  .sC .btn1 { background: linear-gradient(100deg,#2563EB,#0891B2 45%,#059669); color: #fff;
+    box-shadow: 0 12px 26px rgba(37,99,235,.35), inset 0 1px 0 rgba(255,255,255,.35); }
+  .sC .btn2 { background: #fff; border: 1px solid #D9E6FA; color: #2563EB; }
+  .sC .stat4 .s { background: #fff; box-shadow: 0 8px 20px rgba(50,110,200,.08); }
+  .sC .stat4 .s b { color: #0EA5E9; }
+  .sC .stat4 .s span { color: #7C8FB0; }
+  .sC .card { background: #fff; box-shadow: 0 10px 24px rgba(50,110,200,.1); }
+  .sC .card .dot { background: linear-gradient(135deg,#3B82F6,#34D399); box-shadow: 0 0 8px rgba(52,211,153,.6); }
+  .sC .card .st { color: #0EA5E9; }
+  .sC .card .l2 { color: #7C8FB0; }
+  .sC .mfoot { color: #7C8FB0; }
+  .sC .mfoot b { color: #0EA5E9; }
+</style>
+</head>
+<body>
+  <div class="page-title">NAS 同步助手 · 第二季 · <span style="font-size:13px;color:#C084FC">左右布局</span></div>
+  <div class="page-sub">
+    布局升级版：左栏（品牌 + 状态 + 导航 + 快览）＋ 右栏（统计条 + 明细卡片 + 操作）。
+    三族配色与第二季一致：A 极光紫玻璃 / B 流霞渐变 / C 晴空轻瓷。此布局下设置将做成右栏独立视图（点左栏「设置」切换）。
+  </div>
+
+  <!-- ================ A ================ -->
+  <div class="block sA">
+    <div class="dir-head">
+      <div class="dir-name"><span class="letter" style="background:linear-gradient(135deg,#8B5CF6,#22D3EE);color:#fff">A</span>极光紫玻璃 · 左右布局</div>
+      <div class="dir-tag">左栏＝极光玻璃导航舱 · 右栏＝明细卡片流</div>
+    </div>
+    <div class="win">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="win-title">NAS 同步助手</div>
+      </div>
+      <div class="rail">
+        <div class="brand">
+          <svg width="34" height="34" viewBox="0 0 256 256">
+            <defs><linearGradient id="ia" x1="30" y1="20" x2="226" y2="236"><stop offset="0" stop-color="#A78BFA"/><stop offset=".5" stop-color="#6D28D9"/><stop offset="1" stop-color="#0E7490"/></linearGradient></defs>
+            <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ia)"/>
+            <path d="M82 120 a52 52 0 0 1 84 -24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+            <path d="M174 138 a52 52 0 0 1 -84 24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+          </svg>
+          <div><div class="bt">NAS 同步助手</div><div class="bs">N A S　S Y N C</div></div>
+        </div>
+        <div class="status">
+          <div class="k">实 时 状 态</div>
+          <div class="big">已同步</div>
+          <div class="sub">今天 15:17 · 本轮 51s · 跳过 88</div>
+        </div>
+        <div class="nav">
+          <div class="item on"><div class="ic"></div>状态总览</div>
+          <div class="item"><div class="ic"></div>同步文件夹</div>
+          <div class="item"><div class="ic"></div>组网管理</div>
+          <div class="item"><div class="ic"></div>设置</div>
+        </div>
+        <div class="mini">
+          <div class="r"><span>文件总数</span><b>20,945</b></div>
+          <div class="r"><span>占用容量</span><b>44.4 GB</b></div>
+          <div class="r"><span>下轮同步</span><b>4 分 32 秒</b></div>
+          <div class="r"><span>本地改动</span><b>即时同步</b></div>
+        </div>
+      </div>
+      <div class="main">
+        <div class="mhead">
+          <h3>状态总览</h3>
+          <div class="acts">
+            <div class="btn2">暂停</div>
+            <div class="btn1">立即同步</div>
+          </div>
+        </div>
+        <div class="stat4">
+          <div class="s"><b>20,945</b><span>文 件</span></div>
+          <div class="s"><b>44.4 GB</b><span>容 量</span></div>
+          <div class="s"><b>12</b><span>今日 上传</span></div>
+          <div class="s"><b>3</b><span>今日 下载</span></div>
+        </div>
+        <div class="card">
+          <div class="l1"><span class="dot"></span>B–高中物理题<span class="st">已是最新 · 51s</span></div>
+          <div class="l2">12,705 个文件 · 25.0 GB · 双向 · ~/微云同步助手(260957336)/B–高中物理题 ↔ /B-高中物理题</div>
+        </div>
+        <div class="card">
+          <div class="l1"><span class="dot"></span>B–初中物理题<span class="st">已是最新 · 38s</span></div>
+          <div class="l2">8,240 个文件 · 19.4 GB · 双向 · ~/微云同步助手(260957336)/B–初中物理题 ↔ /B-初中物理题</div>
+        </div>
+        <div class="card">
+          <div class="l1"><span class="dot"></span>组网：内置模式 · 已连接<span class="st">NAS 37ms</span></div>
+          <div class="l2">100.95.107.86 · 2 台设备在线 · 备用 nas.tail47e5b0.ts.net</div>
+        </div>
+        <div class="mfoot"><span>下轮自动同步 <b>4 分 32 秒</b> 后 · 本地改动 <b>即时</b></span><span>跳过 88 · 无错误</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================ B ================ -->
+  <div class="block sB">
+    <div class="dir-head">
+      <div class="dir-name"><span class="letter" style="background:linear-gradient(135deg,#FF7A6B,#8B5CF6);color:#fff">B</span>流霞渐变 · 左右布局</div>
+      <div class="dir-tag">左栏＝整条流霞渐变导航 · 右栏＝白瓷卡片流</div>
+    </div>
+    <div class="win">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="win-title">NAS 同步助手</div>
+      </div>
+      <div class="rail">
+        <div class="brand">
+          <svg width="34" height="34" viewBox="0 0 256 256">
+            <defs><linearGradient id="ib" x1="30" y1="20" x2="226" y2="236"><stop offset="0" stop-color="#FF9A7B"/><stop offset=".5" stop-color="#E858A8"/><stop offset="1" stop-color="#7C3AED"/></linearGradient></defs>
+            <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ib)"/>
+            <path d="M82 120 a52 52 0 0 1 84 -24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+            <path d="M174 138 a52 52 0 0 1 -84 24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+          </svg>
+          <div><div class="bt">NAS 同步助手</div><div class="bs">N A S　S Y N C</div></div>
+        </div>
+        <div class="status">
+          <div class="k">实 时 状 态</div>
+          <div class="big">已同步</div>
+          <div class="sub">今天 15:17 · 本轮 51s · 跳过 88</div>
+        </div>
+        <div class="nav">
+          <div class="item on"><div class="ic"></div>状态总览</div>
+          <div class="item"><div class="ic"></div>同步文件夹</div>
+          <div class="item"><div class="ic"></div>组网管理</div>
+          <div class="item"><div class="ic"></div>设置</div>
+        </div>
+        <div class="mini">
+          <div class="r"><span>文件总数</span><b>20,945</b></div>
+          <div class="r"><span>占用容量</span><b>44.4 GB</b></div>
+          <div class="r"><span>下轮同步</span><b>4 分 32 秒</b></div>
+          <div class="r"><span>本地改动</span><b>即时同步</b></div>
+        </div>
+      </div>
+      <div class="main">
+        <div class="mhead">
+          <h3>状态总览</h3>
+          <div class="acts">
+            <div class="btn2">暂停</div>
+            <div class="btn1">立即同步</div>
+          </div>
+        </div>
+        <div class="stat4">
+          <div class="s"><b>20,945</b><span>文 件</span></div>
+          <div class="s"><b>44.4 GB</b><span>容 量</span></div>
+          <div class="s"><b>12</b><span>今日 上传</span></div>
+          <div class="s"><b>3</b><span>今日 下载</span></div>
+        </div>
+        <div class="card">
+          <div class="l1"><span class="dot"></span>B–高中物理题<span class="st">已是最新 · 51s</span></div>
+          <div class="l2">12,705 个文件 · 25.0 GB · 双向 · ~/微云同步助手(260957336)/B–高中物理题 ↔ /B-高中物理题</div>
+        </div>
+        <div class="card">
+          <div class="l1"><span class="dot"></span>B–初中物理题<span class="st">已是最新 · 38s</span></div>
+          <div class="l2">8,240 个文件 · 19.4 GB · 双向 · ~/微云同步助手(260957336)/B–初中物理题 ↔ /B-初中物理题</div>
+        </div>
+        <div class="card">
+          <div class="l1"><span class="dot"></span>组网：内置模式 · 已连接<span class="st">NAS 37ms</span></div>
+          <div class="l2">100.95.107.86 · 2 台设备在线 · 备用 nas.tail47e5b0.ts.net</div>
+        </div>
+        <div class="mfoot"><span>下轮自动同步 <b>4 分 32 秒</b> 后 · 本地改动 <b>即时</b></span><span>跳过 88 · 无错误</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================ C ================ -->
+  <div class="block sC">
+    <div class="dir-head">
+      <div class="dir-name"><span class="letter" style="background:linear-gradient(135deg,#3B82F6,#34D399);color:#fff">C</span>晴空轻瓷 · 左右布局</div>
+      <div class="dir-tag">左栏＝蓝绿渐变导航 · 右栏＝柔影白瓷卡片流</div>
+    </div>
+    <div class="win">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="win-title">NAS 同步助手</div>
+      </div>
+      <div class="rail">
+        <div class="brand">
+          <svg width="34" height="34" viewBox="0 0 256 256">
+            <defs><linearGradient id="ic" x1="30" y1="20" x2="226" y2="236"><stop offset="0" stop-color="#60A5FA"/><stop offset=".5" stop-color="#22D3EE"/><stop offset="1" stop-color="#34D399"/></linearGradient></defs>
+            <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ic)"/>
+            <path d="M82 120 a52 52 0 0 1 84 -24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+            <path d="M174 138 a52 52 0 0 1 -84 24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+          </svg>
+          <div><div class="bt">NAS 同步助手</div><div class="bs">N A S　S Y N C</div></div>
+        </div>
+        <div class="status">
+          <div class="k">实 时 状 态</div>
+          <div class="big">已同步</div>
+          <div class="sub">今天 15:17 · 本轮 51s · 跳过 88</div>
+        </div>
+        <div class="nav">
+          <div class="item on"><div class="ic"></div>状态总览</div>
+          <div class="item"><div class="ic"></div>同步文件夹</div>
+          <div class="item"><div class="ic"></div>组网管理</div>
+          <div class="item"><div class="ic"></div>设置</div>
+        </div>
+        <div class="mini">
+          <div class="r"><span>文件总数</span><b>20,945</b></div>
+          <div class="r"><span>占用容量</span><b>44.4 GB</b></div>
+          <div class="r"><span>下轮同步</span><b>4 分 32 秒</b></div>
+          <div class="r"><span>本地改动</span><b>即时同步</b></div>
+        </div>
+      </div>
+      <div class="main">
+        <div class="mhead">
+          <h3>状态总览</h3>
+          <div class="acts">
+            <div class="btn2">暂停</div>
+            <div class="btn1">立即同步</div>
+          </div>
+        </div>
+        <div class="stat4">
+          <div class="s"><b>20,945</b><span>文 件</span></div>
+          <div class="s"><b>44.4 GB</b><span>容 量</span></div>
+          <div class="s"><b>12</b><span>今日 上传</span></div>
+          <div class="s"><b>3</b><span>今日 下载</span></div>
+        </div>
+        <div class="card">
+          <div class="l1"><span class="dot"></span>B–高中物理题<span class="st">已是最新 · 51s</span></div>
+          <div class="l2">12,705 个文件 · 25.0 GB · 双向 · ~/微云同步助手(260957336)/B–高中物理题 ↔ /B-高中物理题</div>
+        </div>
+        <div class="card">
+          <div class="l1"><span class="dot"></span>B–初中物理题<span class="st">已是最新 · 38s</span></div>
+          <div class="l2">8,240 个文件 · 19.4 GB · 双向 · ~/微云同步助手(260957336)/B–初中物理题 ↔ /B-初中物理题</div>
+        </div>
+        <div class="card">
+          <div class="l1"><span class="dot"></span>组网：内置模式 · 已连接<span class="st">NAS 37ms</span></div>
+          <div class="l2">100.95.107.86 · 2 台设备在线 · 备用 nas.tail47e5b0.ts.net</div>
+        </div>
+        <div class="mfoot"><span>下轮自动同步 <b>4 分 32 秒</b> 后 · 本地改动 <b>即时</b></span><span>跳过 88 · 无错误</span></div>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>

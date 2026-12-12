@@ -158,9 +158,10 @@ class WebDavClient:
             return ""
         return None
 
-    def _request(self, method: str, rel: str, meta: bool = True, **kw) -> requests.Response:
+    def _request(self, method: str, rel: str, meta: bool = True,
+                 meta_timeout: float | None = None, **kw) -> requests.Response:
         # meta 操作短超时快速失败，传输操作用长超时
-        read_timeout = self.meta_timeout if meta else self.timeout
+        read_timeout = meta_timeout or (self.meta_timeout if meta else self.timeout)
         timeout = (min(10.0, read_timeout), read_timeout)
         try:
             resp = self.session.request(method, self._url(rel), timeout=timeout, **kw)
@@ -175,10 +176,11 @@ class WebDavClient:
 
     # ---------- 列目录 ----------
 
-    def list_dir(self, rel: str) -> list[RemoteEntry]:
-        """列出 rel 目录下的直接子项（不含 rel 自身）。"""
+    def list_dir(self, rel: str, timeout: float | None = None) -> list[RemoteEntry]:
+        """列出 rel 目录下的直接子项（不含 rel 自身）。timeout 供扫描时放宽。"""
         resp = self._request(
-            "PROPFIND", rel, data=_PROPFIND_BODY, headers={"Depth": "1"}
+            "PROPFIND", rel, data=_PROPFIND_BODY, headers={"Depth": "1"},
+            meta_timeout=timeout,
         )
         if resp.status_code == 404:
             return []
@@ -272,6 +274,22 @@ class WebDavClient:
         # 与普通逐层路径的契约保持一致（否则引擎会把目录当文件处理）
         return {p: e for p, e in out.items() if not e.is_dir}
 
+    def changes(self, since: int | None) -> tuple[list[tuple[str, int]], int, bool]:
+        """适配器的变更通道（GET /__changes，仿 RFC 6578）。
+
+        since=None 只取当前序号做基准；返回 ([(相对WebDAV根的路径, 是否目录)],
+        新序号, 是否有效)。适配器重启/积压溢出时 ok=False，调用方应全量兜底。
+        """
+        token = -1 if since is None else int(since)
+        resp = self.session.get(
+            f"{self._origin}/__changes?since={token}",
+            verify=self.session.verify, timeout=15)
+        if resp.status_code != 200:
+            raise WebDavError(f"变更通道不可用: HTTP {resp.status_code}")
+        data = resp.json()
+        paths = [(it["p"], int(it.get("d", 0))) for it in data.get("paths", [])]
+        return paths, int(data.get("seq", 0)), bool(data.get("ok", False))
+
     def walk(self, rel: str, progress_cb=None) -> tuple[dict[str, RemoteEntry], bool]:
         """递归列出全部文件。
 
@@ -308,15 +326,21 @@ class WebDavClient:
         complete = True
         base = rel.strip("/")
         frontier = [base]
+        retried: set[str] = set()   # 每目录抖动重试一次，减少假「扫描不完整」
         with ThreadPoolExecutor(max_workers=16) as pool:
             while frontier:
-                futs = {pool.submit(self.list_dir, d): d for d in frontier}
+                futs = {pool.submit(self.list_dir, d, 25.0): d for d in frontier}
                 frontier = []
                 for fut in futs:
+                    d = futs[fut]
                     try:
                         children = fut.result()
                     except WebDavError:
-                        complete = False
+                        if d not in retried:
+                            retried.add(d)
+                            frontier.append(d)   # 抖动重试一次
+                        else:
+                            complete = False
                         continue
                     for e in children:
                         name = e.path.rsplit("/", 1)[-1]
