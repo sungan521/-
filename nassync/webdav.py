@@ -31,10 +31,12 @@ def friendly_error(err: Exception | str) -> str:
     low = s.lower()
     if "10060" in s or "timed out" in low or "timeout" in low:
         return "连接 NAS 超时，请检查网络"
-    if "connection" in low or "failed to establish" in low or "10061" in s:
-        return "连不上 NAS，请检查网络或地址"
+    if "unexpected_eof" in low or "eof occurred" in low:
+        return "连接被中断（组网隧道刚建好时偶发，会自动重试）"
     if "certificate" in low or "ssl" in low:
         return "证书校验失败（自签证书请在高级设置中关闭校验）"
+    if "connection" in low or "failed to establish" in low or "10061" in s:
+        return "连不上 NAS，请检查网络或地址"
     if "401" in s:
         return "账号或密码错误"
     return s[:80]
@@ -74,7 +76,7 @@ def connect_with_fallback(urls: list[str], username: str, password: str,
                 return client, url
         except WebDavError as e:
             errs.append(f"{url}: {e}")
-    raise WebDavError(errs[0] if errs else "没有可用的 NAS 地址")
+    raise WebDavError("；".join(errs) if errs else "没有可用的 NAS 地址")
 
 
 @dataclass
@@ -106,6 +108,13 @@ class WebDavClient:
         self.meta_timeout = meta_timeout  # 列目录/建目录等元操作，短超时快速失败
         self.session = requests.Session()
         self.session.verify = verify_ssl
+        # 列目录并发高，连接池要跟上，否则线程互相等池子
+        adapter = requests.adapters.HTTPAdapter(pool_maxsize=24)
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
+        # 代理完全由本类显式接管：macOS 系统代理会经 trust_env 合并进来
+        # 覆盖组网 SOCKS 设置（表现为目标地址 SSL 被掐断），必须关掉
+        self.session.trust_env = False
         if not verify_ssl:
             import urllib3
 
@@ -207,19 +216,84 @@ class WebDavClient:
             ))
         return entries
 
-    def walk(self, rel: str) -> tuple[dict[str, RemoteEntry], bool]:
-        """递归列出全部文件（按目录层级并行 PROPFIND，8 路并发）。
+    def _walk_infinity(self, rel: str) -> dict[str, RemoteEntry] | None:
+        """Depth:infinity 一次拿全。服务器拒绝（403 等）或疑似只回一层时返回 None。"""
+        resp = self._request(
+            "PROPFIND", rel, data=_PROPFIND_BODY, headers={"Depth": "infinity"})
+        if resp.status_code != 207:
+            return None
+        base = rel_key(rel)
+        out: dict[str, RemoteEntry] = {}
+        try:
+            root = ET.fromstring(resp.content)
+        except ET.ParseError:
+            return None
+        for resp_el in root.findall("d:response", _NS):
+            href_el = resp_el.find("d:href", _NS)
+            if href_el is None or not href_el.text:
+                continue
+            item_rel = self._href_to_rel(href_el.text)
+            if item_rel is None:
+                continue
+            name = item_rel.rsplit("/", 1)[-1]
+            if name.endswith(".part") or name.endswith(".nas-sync.tmp"):
+                continue
+            if item_rel == base:
+                continue
+            if base and not item_rel.startswith(base + "/"):
+                continue
+            key = item_rel[len(base) + 1:] if base else item_rel
+            prop = resp_el.find("d:propstat/d:prop", _NS)
+            if prop is None:
+                continue
+            is_dir = prop.find("d:resourcetype/d:collection", _NS) is not None
+            size_el = prop.find("d:getcontentlength", _NS)
+            lm_el = prop.find("d:getlastmodified", _NS)
+            etag_el = prop.find("d:getetag", _NS)
+            out[key] = RemoteEntry(
+                path=item_rel,
+                is_dir=is_dir,
+                size=int(size_el.text) if size_el is not None and size_el.text else 0,
+                mtime=_parse_last_modified(lm_el.text) if lm_el is not None and lm_el.text else 0.0,
+                etag=(etag_el.text or "").strip('"') if etag_el is not None else "",
+            )
+        if not out:
+            return out
+        dirs = [p for p, e in out.items() if e.is_dir]
+        if not dirs or any("/" in p for p in out):
+            return out   # 无子目录，或确有嵌套条目 → 递归可信
+        # 有子目录却一条嵌套都没有：抽查子目录防「伪递归」（把 infinity 折叠成一层）
+        for d in dirs[:3]:
+            if self.list_dir(str(PathOf(rel) / d) if base else d):
+                return None
+        return out
+
+    def walk(self, rel: str, progress_cb=None) -> tuple[dict[str, RemoteEntry], bool]:
+        """递归列出全部文件。
+
+        优先 Depth:infinity 单请求（部署 deploy/minas_dav_expand.py 或其它支持
+        infinity 的服务端后自动走快路径）；被拒绝则按目录层级 16 路并发 PROPFIND。
 
         返回 (entries, 扫描是否完整)。任何子目录列取失败都标记不完整——
         调用方应据此禁止删除传播。
+        progress_cb(已发现文件数) 每列完一个目录回调一次，供界面显示扫描进度。
         """
         from concurrent.futures import ThreadPoolExecutor
+
+        fast = self._walk_infinity(rel)
+        if fast is not None:
+            if progress_cb:
+                try:
+                    progress_cb(len(fast))
+                except Exception:
+                    pass
+            return fast, True
 
         out: dict[str, RemoteEntry] = {}
         complete = True
         base = rel.strip("/")
         frontier = [base]
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=16) as pool:
             while frontier:
                 futs = {pool.submit(self.list_dir, d): d for d in frontier}
                 frontier = []
@@ -238,6 +312,12 @@ class WebDavClient:
                         else:
                             key = e.path[len(base) + 1:] if base else e.path
                             out[key] = e
+                    # 每列完一个目录就上报，进度数字持续在动（不是每层才动一次）
+                    if progress_cb:
+                        try:
+                            progress_cb(len(out))
+                        except Exception:
+                            pass
         return out, complete
 
     # ---------- 文件读写 ----------
@@ -292,20 +372,43 @@ class WebDavClient:
         tmp.replace(dest_local_path)
 
     def upload(self, rel: str, local_path, progress=None) -> str:
-        """上传文件，返回 etag；progress(done_bytes, total_bytes) 为字节级进度回调。"""
+        """上传文件，返回 etag；progress(done_bytes, total_bytes) 为字节级进度回调。
+
+        一律走「临时名 + MOVE」原子替换：小米智能存储的 WebDAV 覆盖已有文件时
+        不截断（新内容+旧尾巴、仍返回 204、size 还是旧值），直接 PUT 覆盖会损坏文件。
+        """
         self.ensure_dir(str(PathOf(rel).parent))
         total = local_path.stat().st_size if hasattr(local_path, "stat") else 0
 
+        tmp_rel = rel + ".nas-sync.tmp"
         data = open(local_path, "rb")
         if progress:
             data = _ProgressReader(data, total, progress)
         try:
-            resp = self._request("PUT", rel, data=data, meta=False)
+            resp = self._request("PUT", tmp_rel, data=data, meta=False)
         finally:
             data.close()
         if resp.status_code not in (200, 201, 204):
+            try:
+                self.delete(tmp_rel)
+            except Exception:
+                pass
             raise WebDavError(f"上传失败 {rel}: HTTP {resp.status_code}")
-        return (resp.headers.get("ETag") or "").strip('"')
+        try:
+            self.move(tmp_rel, rel)
+        except WebDavError:
+            # 挪正失败就地清掉临时文件，不让 NAS 上留垃圾
+            try:
+                self.delete(tmp_rel)
+            except Exception:
+                pass
+            raise
+        # 回读校验：返回 204 不代表写对了（见上），长度对不上就报错让下轮重试
+        ent = self.stat(rel)
+        if ent is not None and total and ent.size != total:
+            raise WebDavError(
+                f"上传校验失败 {rel}: 服务器 {ent.size} 字节 ≠ 本地 {total} 字节")
+        return (ent.etag if ent is not None else "").strip('"')
 
     def delete(self, rel: str) -> None:
         resp = self._request("DELETE", rel)
