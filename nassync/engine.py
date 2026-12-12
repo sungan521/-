@@ -8,14 +8,13 @@
 | 有   | 无   | 有    | 删除本地（对端删了），进回收站 |
 | 无   | 有   | 无    | 下载（远端新增） |
 | 无   | 有   | 有    | 删除远端（本地删了） |
-| 有   | 有   | —     | 只有一边变→单向覆盖；两边都变→冲突，新的做主文件，旧的改名留档 |
+| 有   | 有   | —     | 同名同修改时间→跳过；只有一边变→单向覆盖；两边都变→修改时间新的覆盖旧的（不留副本） |
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import shutil
 import stat as statlib
 import time
 from dataclasses import dataclass, field
@@ -23,7 +22,7 @@ from pathlib import Path
 
 from .config import SyncPair
 from .state import StateDB
-from .util import conflict_name, move_to_trash, rel_key, walk_local_files
+from .util import move_to_trash, rel_key, walk_local_files
 from .webdav import RemoteEntry, WebDavClient, WebDavError
 
 log = logging.getLogger("nassync.engine")
@@ -46,7 +45,7 @@ def _path_limit_reason(rel: str) -> str | None:
 
 @dataclass
 class SyncAction:
-    kind: str   # upload / download / delete_local / delete_remote / conflict
+    kind: str   # upload / download / delete_local / delete_remote / skipped
     relpath: str
     detail: str = ""
 
@@ -56,6 +55,7 @@ class SyncReport:
     pair_id: str
     actions: list[SyncAction] = field(default_factory=list)
     error: str | None = None
+    deleted_blocked: int = 0   # 被批量删除保险丝拦下的删除数
 
     def summary(self) -> str:
         if self.error:
@@ -95,8 +95,13 @@ class SyncEngine:
     # ------------------------------------------------------------------
 
     def sync_pair(self, pair: SyncPair, progress_cb=None,
-                  only: set[str] | None = None) -> SyncReport:
-        """only 非空时走快速通道：只检查/同步这些相对路径（事件驱动增量）。"""
+                  only: set[str] | None = None, status_cb=None,
+                  allow_big_deletes: bool = False) -> SyncReport:
+        """only 非空时走快速通道：只检查/同步这些相对路径（事件驱动增量）。
+
+        status_cb(文本) 用于把「正在扫描/比对到哪了」回传给界面，让长等待可见。
+        allow_big_deletes=True 时跳过批量删除保险丝（用户点「立即同步」确认后）。
+        """
         pid = pair_id_of(pair)
         report = SyncReport(pair_id=pid)
         local_root = Path(pair.local_path)
@@ -134,11 +139,23 @@ class SyncEngine:
                 all_rels = sorted(only)
             else:
                 self.client.ensure_dir(self.remote_root)
-                local, local_ok = walk_local_files(local_root)
-                remote, remote_ok = self.client.walk(self.remote_root)
+                if status_cb:
+                    status_cb("正在扫描本地文件…")
+                local, local_ok = walk_local_files(
+                    local_root,
+                    progress_cb=(lambda n: status_cb(f"正在扫描本地文件…已发现 {n} 个"))
+                    if status_cb else None)
+                if status_cb:
+                    status_cb("正在扫描 NAS 文件列表…")
+                remote, remote_ok = self.client.walk(
+                    self.remote_root,
+                    progress_cb=(lambda n: status_cb(f"正在扫描 NAS 文件列表…已发现 {n} 个"))
+                    if status_cb else None)
                 # 任一端扫描不完整 → 本轮禁止删除传播（防止把「没扫到」当「已删除」）
                 allow_deletes = local_ok and remote_ok
                 all_rels = sorted(set(local) | set(remote) | set(self.db.load(pid)))
+                if status_cb:
+                    status_cb(f"正在比对 {len(all_rels)} 个文件…")
         except WebDavError as e:
             report.error = str(e)
             self.db.set_meta(pid, report.error)
@@ -148,6 +165,21 @@ class SyncEngine:
             log.warning("扫描不完整（本地=%s 远端=%s），本轮暂停删除操作", local_ok, remote_ok)
 
         state = self.db.load(pid)
+
+        # ---- 批量删除保险丝 ----
+        # 单轮要删超过 50 个且超过总量 10%——很可能是误删/目录配错，先拦下。
+        # 确认无误后点「立即同步」（allow_big_deletes）才会真正执行。
+        if allow_deletes and not allow_big_deletes:
+            planned_del = sum(
+                1 for rel in all_rels
+                if rel in state and ((rel in local) != (rel in remote))
+            )
+            if planned_del > 50 and planned_del > 0.10 * max(1, len(all_rels)):
+                allow_deletes = False
+                report.deleted_blocked = planned_del
+                log.warning(
+                    "本轮计划删除 %d 个文件（超安全阈值），已拦截防误删；确认后点「立即同步」执行",
+                    planned_del)
 
         # 结束后要写回的新快照
         new_state: dict[str, tuple[int, float, float, str]] = {}
@@ -163,8 +195,11 @@ class SyncEngine:
                         pass
             return notify
 
+        self.db.begin_batch()
         for i, rel in enumerate(all_rels):
             notify = make_notify(rel, i)
+            if status_cb and i and i % 200 == 0:
+                status_cb(f"正在比对 {i}/{total} 个文件…")
             try:
                 self._sync_one(pair, pid, rel, local, remote, state, new_state,
                                report, notify, allow_deletes)
@@ -176,12 +211,15 @@ class SyncEngine:
                 if rel in state:
                     new_state[rel] = state[rel]
 
-            # 逐文件落账：中途被杀也不丢进度，下轮接着干而不是从零重来
+            # 逐文件落账（批量提交）：中途被杀最多丢一小批进度，下轮接着干
             if rel in new_state:
                 s = new_state[rel]
                 self.db.upsert(pid, rel, s[0], s[1], s[2], s[3])
             else:
                 self.db.delete(pid, rel)
+            if i and i % 200 == 0:
+                self.db.commit()
+        self.db.commit()
 
         if only is None:
             # 全量轮做一次归一化（清理两端都消失的行）；快速通道只动脏文件的账
@@ -205,7 +243,7 @@ class SyncEngine:
                 # 对端删了 → 本地进回收站
                 if not allow_deletes:
                     notify("skipped")
-                    report.actions.append(SyncAction("skipped", rel, "扫描不完整，本轮不执行删除"))
+                    report.actions.append(SyncAction("skipped", rel, "本轮暂停删除（防误删保护）"))
                     new_state[rel] = st
                     return
                 notify("delete_local")
@@ -228,7 +266,7 @@ class SyncEngine:
                 # 本地删了 → 远端删
                 if not allow_deletes:
                     notify("skipped")
-                    report.actions.append(SyncAction("skipped", rel, "扫描不完整，本轮不执行删除"))
+                    report.actions.append(SyncAction("skipped", rel, "本轮暂停删除（防误删保护）"))
                     new_state[rel] = st
                     return
                 notify("delete_remote")
@@ -250,6 +288,11 @@ class SyncEngine:
             return  # 只在 state 里，两端都没了，清掉即可
 
         # ---- 两边都有 ----
+        # 同名且修改时间一致 → 同一份文件，零传输直接对账
+        if r_ent.mtime and abs(l_sig[1] - r_ent.mtime) <= MTIME_TOL:
+            new_state[rel] = (l_sig[0], l_sig[1], r_ent.mtime, r_ent.etag)
+            return
+
         l_now = (l_sig[0], l_sig[1])
         l_prev = (st[0], st[1]) if st else None
         l_changed = (l_prev is None) or not _local_unchanged(l_now, l_prev)
@@ -289,68 +332,26 @@ class SyncEngine:
         if l_sig[0] == r_ent.size:
             new_state[rel] = (l_sig[0], l_sig[1], r_ent.mtime, r_ent.etag)
             return
-        if _path_limit_reason(rel) or _path_limit_reason(conflict_name(rel, "本机")):
-            notify("skipped")
-            report.actions.append(SyncAction("skipped", rel, "文件名过长，冲突无法留档，请手动处理"))
-            return
-        notify("conflict", 0.0)
-        self._resolve_conflict(pair, rel, lp, l_sig, r_ent, new_state, report, notify)
-
-    # ------------------------------------------------------------------
-
-    def _resolve_conflict(self, pair, rel, lp, l_sig, r_ent, new_state, report, notify=None) -> None:
-        """谁的新谁当主文件，旧的那侧改名留档。
-
-        事务化顺序：先把「赢的版本」落到临时名/临时文件，再切换主文件名。
-        中途任何一步失败都回滚，保证两边主文件不丢。
-        """
-        local_newer = l_sig[1] >= (r_ent.mtime or 0)
-
-        if local_newer:
-            # 本地为主：本地新版 → 临时名 → 挪正；远端旧版改名留档
-            keep_rel = conflict_name(rel, "远端")
-            tmp_rel = rel + ".nas-sync.tmp"
-            etag = self.client.upload(self._rpath(tmp_rel), lp,
-                                      progress=self._byte_progress(notify, "conflict"))
-            try:
-                self.client.move(self._rpath(rel), self._rpath(keep_rel))
-                self.client.move(self._rpath(tmp_rel), self._rpath(rel))
-            except WebDavError:
-                try:
-                    self.client.move(self._rpath(keep_rel), self._rpath(rel))
-                except Exception:
-                    pass
-                try:
-                    self.client.delete(self._rpath(tmp_rel))
-                except Exception:
-                    pass
-                raise
-            new_state[rel] = self._state_after_upload(rel, l_sig, etag)
-            report.actions.append(SyncAction("conflict", rel, f"本地较新，远端旧版存为 {keep_rel}"))
+        # 内容确实不同：按修改时间留新弃旧，新者直接覆盖旧者，不留副本（省空间）
+        if l_sig[1] >= (r_ent.mtime or 0):
+            meta, reason = self._upload_tracked(rel, lp, l_sig, notify)
+            if meta is None:
+                notify("skipped")
+                report.actions.append(SyncAction("skipped", rel, reason))
+                return
+            notify("upload", 1.0)
+            new_state[rel] = meta
+            report.actions.append(SyncAction("upload", rel, "两边都改，本地较新，已覆盖远端"))
         else:
-            # 远端为主：远端新版 → 本地临时文件 → 挪正；本地旧版改名留档
-            keep_rel = conflict_name(rel, "本机")
-            keep_path = lp.parent / keep_rel
-            tmp_path = lp.parent / (lp.name + ".nas-sync.tmp")
-            self.client.download(self._rpath(rel), tmp_path,
-                                 progress=self._byte_progress(notify, "conflict"))
-            try:
-                shutil.move(str(lp), str(keep_path))
-            except OSError:
-                tmp_path.unlink(missing_ok=True)
-                raise
-            try:
-                tmp_path.replace(lp)
-            except OSError:
-                shutil.move(str(keep_path), str(lp))
-                tmp_path.unlink(missing_ok=True)
-                raise
+            notify("download", 0.0)
+            self.client.download(self._rpath(rel), lp,
+                                 progress=self._byte_progress(notify, "download"))
             try:
                 os.utime(lp, (r_ent.mtime, r_ent.mtime))
             except OSError:
                 pass
             new_state[rel] = (r_ent.size, lp.stat().st_mtime, r_ent.mtime, r_ent.etag)
-            report.actions.append(SyncAction("conflict", rel, f"远端较新，本机旧版存为 {keep_rel}"))
+            report.actions.append(SyncAction("download", rel, "两边都改，远端较新，已覆盖本地"))
 
     def _rpath(self, rel: str) -> str:
         """相对路径 → 带远端根的 WebDAV 路径。"""

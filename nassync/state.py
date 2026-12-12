@@ -32,9 +32,21 @@ class StateDB:
         self._conn = sqlite3.connect(str(path or state_db_path()), check_same_thread=False)
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+        self._autocommit = True
 
     def close(self) -> None:
         self._conn.close()
+
+    def begin_batch(self) -> None:
+        """批量写入模式：提交节奏交给调用方（避免逐文件 fsync）。"""
+        self._autocommit = False
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def _maybe_commit(self) -> None:
+        if self._autocommit:
+            self._conn.commit()
 
     # ---- 快照 ----
 
@@ -65,13 +77,13 @@ class StateDB:
             "mtime_remote=excluded.mtime_remote, etag=excluded.etag",
             (pair_id, relpath, size, mtime_local, mtime_remote, etag),
         )
-        self._conn.commit()
+        self._maybe_commit()
 
     def delete(self, pair_id: str, relpath: str) -> None:
         self._conn.execute(
             "DELETE FROM synced_files WHERE pair_id = ? AND relpath = ?", (pair_id, relpath)
         )
-        self._conn.commit()
+        self._maybe_commit()
 
     # ---- 元信息 ----
 

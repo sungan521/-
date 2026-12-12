@@ -50,20 +50,28 @@ def md5_file(path: Path, chunk: int = 1024 * 1024) -> str:
     return h.hexdigest()
 
 
-def conflict_name(rel: str, side: str) -> str:
-    """把 'a/b.txt' 变成 'a/b (冲突-本机-20260101-120000).txt'。"""
-    p = Path(rel)
-    stem, suffix = p.stem, p.suffix
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    new_name = f"{stem} (冲突-{side}-{stamp}){suffix}"
-    return rel_key(str(p.with_name(new_name)))
+_trash_cleaned = False
 
 
 def move_to_trash(path: Path) -> Path:
-    """把本地文件/目录挪进回收站目录（按时间分桶，不覆盖）。"""
+    """把本地文件/目录挪进回收站目录（按时间分桶，不覆盖）。
+
+    回收站只保留 30 天：首次调用时清掉过期分桶，防止悄悄吃满磁盘。
+    """
+    global _trash_cleaned
     from .config import trash_dir
 
-    bucket = trash_dir() / time.strftime("%Y%m%d-%H%M%S")
+    tdir = trash_dir()
+    if not _trash_cleaned:
+        _trash_cleaned = True
+        cutoff = time.time() - 30 * 86400
+        for bucket in tdir.iterdir():
+            try:
+                if bucket.stat().st_mtime < cutoff:
+                    shutil.rmtree(bucket, ignore_errors=True)
+            except OSError:
+                pass
+    bucket = tdir / time.strftime("%Y%m%d-%H%M%S")
     bucket.mkdir(parents=True, exist_ok=True)
     target = bucket / path.name
     # 极端情况下同名，加序号
@@ -75,11 +83,12 @@ def move_to_trash(path: Path) -> Path:
     return target
 
 
-def walk_local_files(root: Path) -> tuple[dict[str, tuple[int, float]], bool]:
+def walk_local_files(root: Path, progress_cb=None) -> tuple[dict[str, tuple[int, float]], bool]:
     """递归扫描本地目录 → ({相对路径: (size, mtime)}, 扫描是否完整)。
 
     跳过隐藏/临时文件。任何文件读取失败都会标记不完整——
     调用方应据此禁止删除传播，避免把「没扫到」当成「已删除」。
+    progress_cb(已发现文件数) 每 100 个文件回调一次，供界面显示扫描进度。
     """
     out: dict[str, tuple[int, float]] = {}
     complete = True
@@ -99,4 +108,9 @@ def walk_local_files(root: Path) -> tuple[dict[str, tuple[int, float]], bool]:
                 continue
             rel = rel_key(str(fp.relative_to(root)))
             out[rel] = (size, mtime)
+            if progress_cb and len(out) % 100 == 0:
+                try:
+                    progress_cb(len(out))
+                except Exception:
+                    pass
     return out, complete
