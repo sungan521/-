@@ -2,6 +2,7 @@
 import ctypes
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import ctypes.wintypes as wt
@@ -16,10 +17,11 @@ for line in out.splitlines():
     parts = line.split("|")
     if len(parts) >= 2 and parts[1] not in ("", "0"):
         hwnd = int(parts[1])
-        # 先拉到前台再截，否则抓到的是遮挡它的窗口
+        # 强制置顶再截：SetForegroundWindow 受前台锁限制常失败，改用 TOPMOST
         try:
-            ctypes.windll.user32.SetForegroundWindow(hwnd)
-            time.sleep(0.5)
+            user32 = ctypes.windll.user32
+            user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x40)
+            time.sleep(0.6)
         except Exception:
             pass
         r = wt.RECT()
@@ -29,4 +31,8 @@ for line in out.splitlines():
         if 0 < w < 3000:
             full.crop((r.left, r.top, r.right, r.bottom)).save("current_ui.png")
             print("captured", (w, h), parts[2] if len(parts) > 2 else "")
+            try:
+                ctypes.windll.user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, 0x1 | 0x2 | 0x40)
+            except Exception:
+                pass
             break

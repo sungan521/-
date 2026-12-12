@@ -37,6 +37,12 @@ class StateDB:
     def close(self) -> None:
         self._conn.close()
 
+    def pair_counts(self) -> dict[str, int]:
+        """每个 pair_id 的已同步文件数（界面数据卡用）。"""
+        cur = self._conn.execute(
+            "SELECT pair_id, COUNT(*) FROM synced_files GROUP BY pair_id")
+        return {r[0]: int(r[1]) for r in cur.fetchall()}
+
     def begin_batch(self) -> None:
         """批量写入模式：提交节奏交给调用方（避免逐文件 fsync）。"""
         self._autocommit = False

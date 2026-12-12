@@ -603,9 +603,9 @@ def main() -> int:
     from nassync.tray import TrayIcon
 
     def open_settings():
-        from nassync.gui import SettingsWindow
-
-        SettingsWindow(on_saved=lambda _cfg: service.reload_config(), master=home.root).run()
+        # 设置不弹窗：主界面内原地切到「设置」页
+        home.show()
+        home.show_pane("settings")
 
     home = HomeWindow(service, on_settings=open_settings)
 
@@ -616,9 +616,8 @@ def main() -> int:
         home.destroy_threadsafe()
 
     def open_net_panel():
-        from nassync.netpanel import NetPanel
-
-        NetPanel.open(home.root, nas_hint="nas")
+        home.show()
+        home.show_pane("net")
 
     tray = TrayIcon(
         on_show=home.show_threadsafe,
