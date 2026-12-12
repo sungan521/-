@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>NAS 同步助手 · 三方向第二季</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: radial-gradient(1100px 520px at 22% -12%, #35303F 0%, #22202A 55%, #1A1821 100%);
+    font-family: "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    color: #EDEDF4; padding: 40px 32px 64px;
+  }
+  .page-title { font-size: 22px; font-weight: 600; }
+  .page-sub { font-size: 13px; color: #A8A8B4; margin: 8px 0 36px; line-height: 1.8; }
+  .row { display: flex; gap: 36px; align-items: flex-start; flex-wrap: wrap; }
+  .col { width: 460px; }
+  .dir-head { margin-bottom: 14px; }
+  .dir-name { font-size: 17px; font-weight: 600; }
+  .dir-tag { font-size: 12px; color: #A8A8B4; margin-top: 5px; line-height: 1.7; }
+  .dir-name .letter { display: inline-block; width: 22px; height: 22px; line-height: 22px;
+    text-align: center; border-radius: 7px; font-size: 12px; margin-right: 8px; vertical-align: 2px; }
+  .win { width: 460px; height: 660px; border-radius: 18px; overflow: hidden;
+    box-shadow: 0 34px 80px rgba(0,0,0,.55), 0 4px 16px rgba(0,0,0,.35);
+    display: flex; flex-direction: column; position: relative; }
+  .titlebar { height: 44px; display: flex; align-items: center; padding: 0 16px; flex: 0 0 auto; }
+  .lights { display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .win-title { font-size: 13px; font-weight: 600; margin-left: 14px; }
+  .win-btns { margin-left: auto; display: flex; gap: 14px; font-size: 13px; opacity: .75; }
+  .body { flex: 1; padding: 22px 26px 20px; display: flex; flex-direction: column; position: relative; z-index: 1; }
+  .icon-strip { display: flex; gap: 14px; align-items: center; margin-top: 18px;
+    background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); border-radius: 12px; padding: 14px 18px; }
+  .icon-strip .cap { font-size: 11px; color: #A8A8B4; line-height: 1.7; }
+
+  /* ================= A2 极光紫玻璃 ================= */
+  .wA {
+    background:
+      radial-gradient(420px 260px at 82% -8%, rgba(139,92,246,.4), transparent 62%),
+      radial-gradient(380px 300px at -6% 22%, rgba(34,211,238,.2), transparent 60%),
+      radial-gradient(420px 300px at 30% 110%, rgba(232,121,249,.16), transparent 65%),
+      #14101E;
+  }
+  .wA .titlebar { background: rgba(20,16,30,.55); border-bottom: 1px solid rgba(160,130,255,.18); }
+  .wA .lights i:nth-child(1){ background:#FF6B6B } .wA .lights i:nth-child(2){ background:#FFD166 } .wA .lights i:nth-child(3){ background:#6EE7B7 }
+  .wA .win-title { color: #CBB8F5; }
+  .wA .hero {
+    border-radius: 20px; padding: 22px 22px 18px;
+    background: linear-gradient(160deg, rgba(255,255,255,.1), rgba(255,255,255,.035));
+    border: 1px solid transparent;
+    background-clip: padding-box; position: relative;
+    box-shadow: 0 20px 46px rgba(80,40,180,.35), inset 0 1px 0 rgba(255,255,255,.18); }
+  .wA .hero::before { content: ""; position: absolute; inset: 0; border-radius: 20px; padding: 1px;
+    background: linear-gradient(140deg, rgba(167,139,250,.8), rgba(34,211,238,.5), rgba(232,121,249,.6));
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude; pointer-events: none; }
+  .wA .hero .k { font-size: 10px; letter-spacing: 3px; color: #A78BFA; margin-bottom: 10px; }
+  .wA .hero .big { font-size: 32px; font-weight: 700; letter-spacing: 1px;
+    background: linear-gradient(92deg, #E9D5FF, #A5F3FC 55%, #F5D0FE);
+    -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .wA .hero .sub { font-size: 11px; color: #9D8FC4; margin-top: 7px; }
+  .wA .chips3 { display: flex; gap: 8px; margin-top: 14px; }
+  .wA .chip { flex: 1; border-radius: 12px; padding: 8px 4px; text-align: center;
+    background: rgba(167,139,250,.12); border: 1px solid rgba(167,139,250,.28); }
+  .wA .chip b { display: block; font-size: 13px; color: #DDD6FE; }
+  .wA .chip span { font-size: 8.5px; color: #8B7BB8; letter-spacing: 1.4px; }
+  .wA .bar { height: 5px; border-radius: 3px; margin-top: 13px; overflow: hidden;
+    background: rgba(167,139,250,.18); }
+  .wA .bar i { display: block; width: 100%; height: 100%;
+    background: linear-gradient(90deg, #8B5CF6, #22D3EE 60%, #E879F9);
+    box-shadow: 0 0 14px rgba(139,92,246,.8); }
+  .wA .card { border-radius: 14px; padding: 10px 14px; margin-top: 9px;
+    background: linear-gradient(180deg, rgba(255,255,255,.085), rgba(255,255,255,.04));
+    border: 1px solid rgba(167,139,250,.22); }
+  .wA .card .l1 { display: flex; align-items: center; font-size: 12px; font-weight: 600; color: #EDE9FE; }
+  .wA .card .dot { width: 7px; height: 7px; border-radius: 50%; margin-right: 9px;
+    background: linear-gradient(135deg, #A78BFA, #22D3EE); box-shadow: 0 0 9px rgba(139,92,246,.9); }
+  .wA .card .st { margin-left: auto; font-size: 9.5px; color: #6EE7B7; }
+  .wA .card .l2 { margin-left: 16px; font-size: 9px; color: #8B7BB8; margin-top: 3px; }
+  .wA .footline { display: flex; justify-content: space-between; padding: 10px 4px 0; font-size: 10px; color: #8B7BB8; }
+  .wA .footline b { color: #67E8F9; }
+  .wA .actions { margin-top: auto; display: flex; gap: 12px; padding-top: 10px; }
+  .wA .btn1 { flex: 1.5; height: 50px; border: none; border-radius: 25px; font-size: 14px; font-weight: 600;
+    color: #fff; background: linear-gradient(100deg, #7C3AED, #4F46E5 40%, #0891B2);
+    box-shadow: 0 16px 34px rgba(109,60,245,.55), inset 0 1px 0 rgba(255,255,255,.35); }
+  .wA .btn2 { flex: 1; height: 50px; border-radius: 25px; font-size: 13px; color: #C4B5FD;
+    background: rgba(167,139,250,.14); border: 1px solid rgba(167,139,250,.35); }
+  .wA .hint { text-align: center; font-size: 9.5px; color: #7C6BA8; margin-top: 10px; }
+
+  /* ================= B2 流霞渐变 ================= */
+  .wB { background: #FFF6F8; color: #2A1B2E; }
+  .wB .titlebar { background: rgba(255,255,255,.75); }
+  .wB .lights i:nth-child(1){ background:#FF6B6B } .wB .lights i:nth-child(2){ background:#FFD166 } .wB .lights i:nth-child(3){ background:#6EE7B7 }
+  .wB .hero {
+    border-radius: 20px; padding: 22px 22px 18px; color: #fff; position: relative; overflow: hidden;
+    background:
+      radial-gradient(300px 180px at 88% 0%, rgba(255,255,255,.32), transparent 55%),
+      linear-gradient(128deg, #FF7A6B 0%, #E858A8 42%, #8B5CF6 100%);
+    box-shadow: 0 22px 44px rgba(200,60,140,.38); }
+  .wB .hero .k { font-size: 10px; letter-spacing: 3px; color: rgba(255,255,255,.8); margin-bottom: 10px; }
+  .wB .hero .big { font-size: 33px; font-weight: 700; letter-spacing: 1px;
+    text-shadow: 0 2px 14px rgba(120,20,90,.35); }
+  .wB .hero .sub { font-size: 11px; color: rgba(255,255,255,.85); margin-top: 7px; }
+  .wB .chips3 { display: flex; gap: 8px; margin-top: 14px; }
+  .wB .chip { flex: 1; border-radius: 12px; padding: 8px 4px; text-align: center;
+    background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.32); }
+  .wB .chip b { display: block; font-size: 13px; color: #fff; }
+  .wB .chip span { font-size: 8.5px; color: rgba(255,255,255,.78); letter-spacing: 1.4px; }
+  .wB .bar { height: 5px; border-radius: 3px; margin-top: 13px; overflow: hidden; background: rgba(255,255,255,.28); }
+  .wB .bar i { display: block; width: 100%; height: 100%; background: #fff;
+    box-shadow: 0 0 12px rgba(255,255,255,.8); }
+  .wB .card { border-radius: 15px; padding: 10px 14px; margin-top: 9px; background: #fff;
+    box-shadow: 0 10px 26px rgba(180,60,130,.1); }
+  .wB .card .l1 { display: flex; align-items: center; font-size: 12px; font-weight: 600; }
+  .wB .card .dot { width: 7px; height: 7px; border-radius: 50%; margin-right: 9px;
+    background: linear-gradient(135deg, #FF7A6B, #8B5CF6); box-shadow: 0 0 8px rgba(224,88,168,.6); }
+  .wB .card .st { margin-left: auto; font-size: 9.5px; color: #E858A8; font-weight: 600; }
+  .wB .card .l2 { margin-left: 16px; font-size: 9px; color: #9A7E96; margin-top: 3px; }
+  .wB .footline { display: flex; justify-content: space-between; padding: 10px 4px 0; font-size: 10px; color: #A98BA6; }
+  .wB .footline b { color: #8B5CF6; }
+  .wB .actions { margin-top: auto; display: flex; gap: 12px; padding-top: 10px; }
+  .wB .btn1 { flex: 1.5; height: 50px; border: none; border-radius: 25px; font-size: 14px; font-weight: 600;
+    color: #fff; background: linear-gradient(100deg, #FF7A6B, #E858A8 45%, #8B5CF6);
+    box-shadow: 0 16px 32px rgba(224,88,168,.42), inset 0 1px 0 rgba(255,255,255,.4); }
+  .wB .btn2 { flex: 1; height: 50px; border-radius: 25px; font-size: 13px; color: #8B5CF6;
+    background: #fff; border: 1px solid #F3D9EC; box-shadow: 0 8px 18px rgba(180,60,130,.08); }
+  .wB .hint { text-align: center; font-size: 9.5px; color: #B995B2; margin-top: 10px; }
+
+  /* ================= C2 晴空轻瓷 ================= */
+  .wC {
+    background:
+      radial-gradient(420px 260px at 88% -6%, rgba(56,189,248,.18), transparent 60%),
+      linear-gradient(180deg, #F2F7FF 0%, #EAF1FC 100%);
+    color: #12213A;
+  }
+  .wC .titlebar { background: rgba(255,255,255,.8); }
+  .wC .lights i:nth-child(1){ background:#FF6B6B } .wC .lights i:nth-child(2){ background:#FFD166 } .wC .lights i:nth-child(3){ background:#6EE7B7 }
+  .wC .hero {
+    border-radius: 20px; padding: 22px 22px 18px; color: #fff; position: relative; overflow: hidden;
+    background:
+      radial-gradient(300px 180px at 90% 0%, rgba(255,255,255,.35), transparent 55%),
+      linear-gradient(130deg, #3B82F6 0%, #22D3EE 50%, #34D399 100%);
+    box-shadow: 0 22px 44px rgba(37,120,220,.32); }
+  .wC .hero .k { font-size: 10px; letter-spacing: 3px; color: rgba(255,255,255,.82); margin-bottom: 10px; }
+  .wC .hero .big { font-size: 33px; font-weight: 700; letter-spacing: 1px;
+    text-shadow: 0 2px 14px rgba(10,70,140,.3); }
+  .wC .hero .sub { font-size: 11px; color: rgba(255,255,255,.88); margin-top: 7px; }
+  .wC .chips3 { display: flex; gap: 8px; margin-top: 14px; }
+  .wC .chip { flex: 1; border-radius: 12px; padding: 8px 4px; text-align: center;
+    background: rgba(255,255,255,.2); border: 1px solid rgba(255,255,255,.35); }
+  .wC .chip b { display: block; font-size: 13px; color: #fff; }
+  .wC .chip span { font-size: 8.5px; color: rgba(255,255,255,.8); letter-spacing: 1.4px; }
+  .wC .bar { height: 5px; border-radius: 3px; margin-top: 13px; overflow: hidden; background: rgba(255,255,255,.3); }
+  .wC .bar i { display: block; width: 100%; height: 100%; background: #fff;
+    box-shadow: 0 0 12px rgba(255,255,255,.8); }
+  .wC .card { border-radius: 16px; padding: 10px 14px; margin-top: 9px; background: #fff;
+    box-shadow: 0 10px 26px rgba(50,110,200,.1); }
+  .wC .card .l1 { display: flex; align-items: center; font-size: 12px; font-weight: 600; }
+  .wC .card .dot { width: 7px; height: 7px; border-radius: 50%; margin-right: 9px;
+    background: linear-gradient(135deg, #3B82F6, #34D399); box-shadow: 0 0 8px rgba(52,211,153,.6); }
+  .wC .card .st { margin-left: auto; font-size: 9.5px; color: #0EA5E9; font-weight: 600; }
+  .wC .card .l2 { margin-left: 16px; font-size: 9px; color: #7C8FB0; margin-top: 3px; }
+  .wC .footline { display: flex; justify-content: space-between; padding: 10px 4px 0; font-size: 10px; color: #7C8FB0; }
+  .wC .footline b { color: #0EA5E9; }
+  .wC .actions { margin-top: auto; display: flex; gap: 12px; padding-top: 10px; }
+  .wC .btn1 { flex: 1.5; height: 50px; border: none; border-radius: 25px; font-size: 14px; font-weight: 600;
+    color: #fff; background: linear-gradient(100deg, #2563EB, #0891B2 45%, #059669);
+    box-shadow: 0 16px 32px rgba(37,99,235,.38), inset 0 1px 0 rgba(255,255,255,.4); }
+  .wC .btn2 { flex: 1; height: 50px; border-radius: 25px; font-size: 13px; color: #2563EB;
+    background: #fff; border: 1px solid #D9E6FA; box-shadow: 0 8px 18px rgba(50,110,200,.08); }
+  .wC .hint { text-align: center; font-size: 9.5px; color: #8FA3C0; margin-top: 10px; }
+</style>
+</head>
+<body>
+  <div class="page-title">NAS 同步助手 · 三方向 <span style="font-size:13px;color:#C084FC">第二季 · 现代主流高级感</span></div>
+  <div class="page-sub">
+    第一季（纸感 / 橙家电 / 深蓝仪表）整体换掉。本季三族全是当下主流的「好看」：
+    <b>A 极光紫玻璃</b>（AI 工具风深色玻璃）/ <b>B 流霞渐变</b>（粉紫橙渐变大色块）/ <b>C 晴空轻瓷</b>（蓝绿渐变亮色）。
+    信息详细度保留（双行明细 / 今日传输 / 组网 / 倒计时），每方向附新图标。
+  </div>
+
+  <div class="row">
+
+    <!-- ============ A2 极光紫玻璃 ============ -->
+    <div class="col">
+      <div class="dir-head">
+        <div class="dir-name"><span class="letter" style="background:linear-gradient(135deg,#8B5CF6,#22D3EE);color:#fff">A</span>极光紫玻璃</div>
+        <div class="dir-tag">深紫夜色 + 极光光晕 + 渐变描边玻璃卡 + 紫青发光渐变按钮 · Raycast / Linear AI 风</div>
+      </div>
+      <div class="win wA">
+        <div class="titlebar">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="win-title">NAS 同步助手</div>
+          <div class="win-btns"><span>⚙</span><span>─</span><span>✕</span></div>
+        </div>
+        <div class="body">
+          <div class="hero">
+            <div class="k">S Y N C　·　实 时 状 态</div>
+            <div class="big">已同步</div>
+            <div class="sub">所有文件都是最新的 · 今天 15:17 · 本轮 51s</div>
+            <div class="chips3">
+              <div class="chip"><b>20,945</b><span>文 件</span></div>
+              <div class="chip"><b>44.4 GB</b><span>容 量</span></div>
+              <div class="chip"><b>12 / 3</b><span>今日 传/收</span></div>
+            </div>
+            <div class="bar"><i></i></div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–高中物理题<span class="st">已是最新 · 51s</span></div>
+            <div class="l2">12,705 个文件 · 25.0 GB · 双向 · ~/微云同步助手(260957336)/B–高中物理题 ↔ /B-高中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–初中物理题<span class="st">已是最新 · 38s</span></div>
+            <div class="l2">8,240 个文件 · 19.4 GB · 双向 · ~/微云同步助手(260957336)/B–初中物理题 ↔ /B-初中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>组网：内置模式 · 已连接<span class="st">NAS 37ms</span></div>
+            <div class="l2">100.95.107.86 · 2 台设备在线 · 备用 nas.tail47e5b0.ts.net</div>
+          </div>
+          <div class="footline">
+            <span>下轮自动同步 <b>4 分 32 秒</b> 后</span>
+            <span>本地改动 <b>即时同步</b> · 跳过 88</span>
+          </div>
+          <div class="actions">
+            <button class="btn1">立即同步</button>
+            <button class="btn2">暂停</button>
+          </div>
+          <div class="hint">右上角 ⚙ 可管理同步设置</div>
+        </div>
+      </div>
+      <div class="icon-strip">
+        <svg width="64" height="64" viewBox="0 0 256 256">
+          <defs>
+            <linearGradient id="ia" x1="30" y1="20" x2="226" y2="236"><stop offset="0" stop-color="#A78BFA"/><stop offset=".5" stop-color="#6D28D9"/><stop offset="1" stop-color="#0E7490"/></linearGradient>
+            <filter id="iag" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="8" result="g"/><feMerge><feMergeNode in="g"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+          </defs>
+          <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ia)" filter="url(#iag)"/>
+          <rect x="8" y="8" width="240" height="240" rx="58" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="2"/>
+          <ellipse cx="128" cy="66" rx="88" ry="36" fill="rgba(255,255,255,.18)"/>
+          <path d="M78 118 a56 56 0 0 1 92 -26" fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" filter="url(#iag)"/>
+          <path d="M182 74 l13 24 -27 2 Z" fill="#fff"/>
+          <path d="M178 142 a56 56 0 0 1 -92 26" fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" filter="url(#iag)"/>
+          <path d="M74 186 l-13 -24 27 -2 Z" fill="#fff"/>
+          <circle cx="128" cy="128" r="13" fill="#fff" filter="url(#iag)"/>
+        </svg>
+        <svg width="30" height="30" viewBox="0 0 256 256"><rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ia)"/><path d="M82 120 a52 52 0 0 1 84 -24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/><path d="M174 138 a52 52 0 0 1 -84 24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/></svg>
+        <div class="cap">图标：极光渐变宝石方 + 白循环 + 发光芯<br>16px 简化＝渐变方 + 粗白循环</div>
+      </div>
+    </div>
+
+    <!-- ============ B2 流霞渐变 ============ -->
+    <div class="col">
+      <div class="dir-head">
+        <div class="dir-name"><span class="letter" style="background:linear-gradient(135deg,#FF7A6B,#8B5CF6);color:#fff">B</span>流霞渐变</div>
+        <div class="dir-tag">珊瑚→品红→紫的大渐变头部 + 浮白卡片 + 全渐变按钮 · Arc / 年度报告风</div>
+      </div>
+      <div class="win wB">
+        <div class="titlebar">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="win-title">NAS 同步助手</div>
+          <div class="win-btns"><span>⚙</span><span>─</span><span>✕</span></div>
+        </div>
+        <div class="body">
+          <div class="hero">
+            <div class="k">S Y N C　·　实 时 状 态</div>
+            <div class="big">已同步</div>
+            <div class="sub">所有文件都是最新的 · 今天 15:17 · 本轮 51s</div>
+            <div class="chips3">
+              <div class="chip"><b>20,945</b><span>文 件</span></div>
+              <div class="chip"><b>44.4 GB</b><span>容 量</span></div>
+              <div class="chip"><b>12 / 3</b><span>今日 传/收</span></div>
+            </div>
+            <div class="bar"><i></i></div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–高中物理题<span class="st">已是最新 · 51s</span></div>
+            <div class="l2">12,705 个文件 · 25.0 GB · 双向 · ~/微云同步助手(260957336)/B–高中物理题 ↔ /B-高中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–初中物理题<span class="st">已是最新 · 38s</span></div>
+            <div class="l2">8,240 个文件 · 19.4 GB · 双向 · ~/微云同步助手(260957336)/B–初中物理题 ↔ /B-初中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>组网：内置模式 · 已连接<span class="st">NAS 37ms</span></div>
+            <div class="l2">100.95.107.86 · 2 台设备在线 · 备用 nas.tail47e5b0.ts.net</div>
+          </div>
+          <div class="footline">
+            <span>下轮自动同步 <b>4 分 32 秒</b> 后</span>
+            <span>本地改动 <b>即时同步</b> · 跳过 88</span>
+          </div>
+          <div class="actions">
+            <button class="btn1">立即同步</button>
+            <button class="btn2">暂停</button>
+          </div>
+          <div class="hint">右上角 ⚙ 可管理同步设置</div>
+        </div>
+      </div>
+      <div class="icon-strip">
+        <svg width="64" height="64" viewBox="0 0 256 256">
+          <defs>
+            <linearGradient id="ib" x1="30" y1="20" x2="226" y2="236"><stop offset="0" stop-color="#FF9A7B"/><stop offset=".5" stop-color="#E858A8"/><stop offset="1" stop-color="#7C3AED"/></linearGradient>
+            <filter id="ibg" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="8" result="g"/><feMerge><feMergeNode in="g"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+          </defs>
+          <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ib)" filter="url(#ibg)"/>
+          <rect x="8" y="8" width="240" height="240" rx="58" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="2"/>
+          <ellipse cx="128" cy="66" rx="88" ry="36" fill="rgba(255,255,255,.2)"/>
+          <path d="M78 118 a56 56 0 0 1 92 -26" fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" filter="url(#ibg)"/>
+          <path d="M182 74 l13 24 -27 2 Z" fill="#fff"/>
+          <path d="M178 142 a56 56 0 0 1 -92 26" fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" filter="url(#ibg)"/>
+          <path d="M74 186 l-13 -24 27 -2 Z" fill="#fff"/>
+          <circle cx="128" cy="128" r="13" fill="#fff" filter="url(#ibg)"/>
+        </svg>
+        <svg width="30" height="30" viewBox="0 0 256 256"><rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ib)"/><path d="M82 120 a52 52 0 0 1 84 -24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/><path d="M174 138 a52 52 0 0 1 -84 24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/></svg>
+        <div class="cap">图标：流霞渐变方 + 白循环 + 高光顶<br>16px 简化＝渐变方 + 粗白循环</div>
+      </div>
+    </div>
+
+    <!-- ============ C2 晴空轻瓷 ============ -->
+    <div class="col">
+      <div class="dir-head">
+        <div class="dir-name"><span class="letter" style="background:linear-gradient(135deg,#3B82F6,#34D399);color:#fff">C</span>晴空轻瓷</div>
+        <div class="dir-tag">天蓝→青→薄荷渐变头部 + 浮瓷白卡 + 柔和大阴影 · iOS / 澎湃 OS 亮色风</div>
+      </div>
+      <div class="win wC">
+        <div class="titlebar">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="win-title">NAS 同步助手</div>
+          <div class="win-btns"><span>⚙</span><span>─</span><span>✕</span></div>
+        </div>
+        <div class="body">
+          <div class="hero">
+            <div class="k">S Y N C　·　实 时 状 态</div>
+            <div class="big">已同步</div>
+            <div class="sub">所有文件都是最新的 · 今天 15:17 · 本轮 51s</div>
+            <div class="chips3">
+              <div class="chip"><b>20,945</b><span>文 件</span></div>
+              <div class="chip"><b>44.4 GB</b><span>容 量</span></div>
+              <div class="chip"><b>12 / 3</b><span>今日 传/收</span></div>
+            </div>
+            <div class="bar"><i></i></div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–高中物理题<span class="st">已是最新 · 51s</span></div>
+            <div class="l2">12,705 个文件 · 25.0 GB · 双向 · ~/微云同步助手(260957336)/B–高中物理题 ↔ /B-高中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–初中物理题<span class="st">已是最新 · 38s</span></div>
+            <div class="l2">8,240 个文件 · 19.4 GB · 双向 · ~/微云同步助手(260957336)/B–初中物理题 ↔ /B-初中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>组网：内置模式 · 已连接<span class="st">NAS 37ms</span></div>
+            <div class="l2">100.95.107.86 · 2 台设备在线 · 备用 nas.tail47e5b0.ts.net</div>
+          </div>
+          <div class="footline">
+            <span>下轮自动同步 <b>4 分 32 秒</b> 后</span>
+            <span>本地改动 <b>即时同步</b> · 跳过 88</span>
+          </div>
+          <div class="actions">
+            <button class="btn1">立即同步</button>
+            <button class="btn2">暂停</button>
+          </div>
+          <div class="hint">右上角 ⚙ 可管理同步设置</div>
+        </div>
+      </div>
+      <div class="icon-strip">
+        <svg width="64" height="64" viewBox="0 0 256 256">
+          <defs>
+            <linearGradient id="ic" x1="30" y1="20" x2="226" y2="236"><stop offset="0" stop-color="#60A5FA"/><stop offset=".5" stop-color="#22D3EE"/><stop offset="1" stop-color="#34D399"/></linearGradient>
+            <filter id="icg" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="8" result="g"/><feMerge><feMergeNode in="g"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+          </defs>
+          <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ic)" filter="url(#icg)"/>
+          <rect x="8" y="8" width="240" height="240" rx="58" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="2"/>
+          <ellipse cx="128" cy="66" rx="88" ry="36" fill="rgba(255,255,255,.22)"/>
+          <path d="M78 118 a56 56 0 0 1 92 -26" fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" filter="url(#icg)"/>
+          <path d="M182 74 l13 24 -27 2 Z" fill="#fff"/>
+          <path d="M178 142 a56 56 0 0 1 -92 26" fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" filter="url(#icg)"/>
+          <path d="M74 186 l-13 -24 27 -2 Z" fill="#fff"/>
+          <circle cx="128" cy="128" r="13" fill="#fff" filter="url(#icg)"/>
+        </svg>
+        <svg width="30" height="30" viewBox="0 0 256 256"><rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ic)"/><path d="M82 120 a52 52 0 0 1 84 -24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/><path d="M174 138 a52 52 0 0 1 -84 24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/></svg>
+        <div class="cap">图标：晴空渐变方 + 白循环 + 柔光<br>16px 简化＝渐变方 + 粗白循环</div>
+      </div>
+    </div>
+
+  </div>
+</body>
+</html>

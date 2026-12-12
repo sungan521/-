@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>NAS 同步助手 · 静态真玻璃导航</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: radial-gradient(1100px 520px at 22% -12%, #35303F 0%, #22202A 55%, #1A1821 100%);
+    font-family: "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    color: #EDEDF4; padding: 40px 32px 64px;
+  }
+  .page-title { font-size: 22px; font-weight: 600; }
+  .page-sub { font-size: 13px; color: #A8A8B4; margin: 8px 0 36px; line-height: 1.8; }
+  .block { margin-bottom: 46px; }
+  .dir-head { margin-bottom: 12px; }
+  .dir-name { font-size: 17px; font-weight: 600; }
+  .dir-tag { font-size: 12px; color: #A8A8B4; margin-top: 5px; line-height: 1.7; }
+  .dir-name .letter { display: inline-block; width: 22px; height: 22px; line-height: 22px;
+    text-align: center; border-radius: 7px; font-size: 12px; margin-right: 8px; vertical-align: 2px; }
+
+  .win { width: 920px; height: 600px; border-radius: 18px; overflow: hidden;
+    box-shadow: 0 34px 80px rgba(0,0,0,.55), 0 4px 16px rgba(0,0,0,.35); position: relative; }
+  .titlebar { position: absolute; top: 0; left: 0; right: 0; height: 42px; display: flex;
+    align-items: center; padding: 0 16px; z-index: 8; }
+  .lights { display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .win-title { font-size: 12.5px; font-weight: 600; margin-left: 14px; }
+
+  /* ===== 背景层：静态彩色光晕（玻璃折射的对象） ===== */
+  .bgfx { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
+  .bgfx .blob { position: absolute; border-radius: 50%; }
+
+  /* ===== 右列内容 ===== */
+  .content { position: absolute; top: 54px; right: 22px; bottom: 16px; left: 306px; z-index: 2;
+    display: flex; flex-direction: column; }
+  .hero-band { border-radius: 18px; padding: 18px 22px; overflow: hidden;
+    display: flex; align-items: center; gap: 20px; min-height: 112px; }
+  .hero-band .htext .k { font-size: 9.5px; letter-spacing: 3px; opacity: .85; }
+  .hero-band .htext .big { font-size: 31px; font-weight: 700; letter-spacing: 1px; margin-top: 5px; }
+  .hero-band .htext .sub { font-size: 10.5px; opacity: .88; margin-top: 6px; }
+  .hero-band .hchips { display: flex; gap: 9px; margin-left: auto; }
+  .hero-band .hchips .s { border-radius: 12px; padding: 8px 13px; text-align: center; min-width: 82px;
+    background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.26); }
+  .hero-band .hchips .s b { display: block; font-size: 14px; color: #fff; }
+  .hero-band .hchips .s span { font-size: 8.5px; letter-spacing: 1.5px; color: rgba(255,255,255,.85); }
+  .stat5 { display: flex; gap: 9px; margin-top: 10px; }
+  .stat5 .s { flex: 1; border-radius: 12px; padding: 8px 10px; text-align: center; }
+  .stat5 .s b { display: block; font-size: 13px; }
+  .stat5 .s span { font-size: 8px; letter-spacing: 1.5px; opacity: .8; }
+  .cards { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; flex: 1; }
+  .card { border-radius: 13px; padding: 10px 15px; }
+  .card .l1 { display: flex; align-items: center; font-size: 12px; font-weight: 600; }
+  .card .dot { width: 7px; height: 7px; border-radius: 50%; margin-right: 9px; }
+  .card .st { margin-left: auto; font-size: 9.5px; font-weight: 600; }
+  .card .l2 { margin-left: 16px; font-size: 9px; margin-top: 3px; opacity: .75; }
+  .ribbon { display: flex; gap: 22px; padding: 10px 6px 2px; font-size: 10px; opacity: .85; }
+  .ribbon b { font-weight: 600; }
+
+  /* ===== 真玻璃卡（静态）：模糊克隆法——把背景光晕的副本放进来模糊 ===== */
+  .glass-card {
+    position: absolute; z-index: 6; left: 26px; top: 62px; width: 252px;
+    border-radius: 22px; overflow: hidden;
+    background: rgba(255,255,255,.10);
+    border: 1px solid rgba(255,255,255,.32);
+    box-shadow:
+      0 28px 52px rgba(0,0,0,.36), 0 3px 10px rgba(0,0,0,.2),
+      inset 0 1px 0 rgba(255,255,255,.55),
+      inset 0 -1px 0 rgba(0,0,0,.18);
+    padding: 18px 16px 14px;
+  }
+  /* 磨砂层：背景光晕的「克隆」，用 filter: blur 模糊（任何渲染器都支持） */
+  .frost { position: absolute; inset: -70px; z-index: 0; filter: blur(26px) saturate(1.5); }
+  .frost .fb { position: absolute; border-radius: 50%; }
+  /* 半透明白纱：把磨砂层压成玻璃 */
+  .veil { position: absolute; inset: 0; z-index: 1;
+    background: linear-gradient(160deg, rgba(255,255,255,.16), rgba(255,255,255,.06) 60%, rgba(255,255,255,.10)); }
+  /* 静态高光边条（不闪不动，就一道） */
+  .sheen { position: absolute; z-index: 2; top: -12%; bottom: -12%; width: 72px; left: 34px;
+    background: linear-gradient(105deg, rgba(255,255,255,0), rgba(255,255,255,.14), rgba(255,255,255,0));
+    transform: skewX(-16deg); pointer-events: none; }
+
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; position: relative; z-index: 3; }
+  .brand .bt { font-size: 12.5px; font-weight: 700; }
+  .brand .bs { font-size: 8.5px; opacity: .75; margin-top: 2px; letter-spacing: 1px; }
+  /* 内部控件＝实色（不嵌套玻璃） */
+  .status2 { position: relative; z-index: 3; border-radius: 13px; padding: 10px 12px 9px; }
+  .status2 .k { font-size: 8px; letter-spacing: 2.4px; opacity: .85; }
+  .status2 .big { font-size: 18px; font-weight: 700; margin-top: 4px; }
+  .status2 .sub { font-size: 8.5px; opacity: .85; margin-top: 4px; }
+  .nav2 { display: flex; flex-direction: column; gap: 3px; position: relative; z-index: 3; margin-top: 11px; }
+  .nav2 .item { display: flex; align-items: center; gap: 10px; height: 34px;
+    padding: 0 11px; border-radius: 10px; font-size: 11.5px; }
+  .nav2 .item .ic { width: 14px; height: 14px; border-radius: 5px; flex: 0 0 auto; }
+  .nav2 .item.on { font-weight: 600; }
+  .mini2 { position: relative; z-index: 3; margin-top: 11px; border-radius: 11px; padding: 9px 11px; }
+  .mini2 .r { display: flex; justify-content: space-between; font-size: 9.5px; padding: 2.5px 0; }
+  .mini2 .r b { font-weight: 600; }
+  .floatnote { position: absolute; z-index: 5; left: 26px; top: 508px; width: 252px;
+    border-radius: 13px; padding: 10px 14px; font-size: 9.5px; line-height: 1.8; }
+
+  /* ================= A 紫青极光 ================= */
+  .sA .win { background: #1D1533; color: #EDE9FE; }
+  .sA .bgfx .blob.b1 { width: 420px; height: 420px; top: -80px; left: -60px;
+    background: radial-gradient(circle, rgba(124,58,237,.75), rgba(124,58,237,0) 70%); }
+  .sA .bgfx .blob.b2 { width: 360px; height: 360px; top: 120px; left: 60px;
+    background: radial-gradient(circle, rgba(34,211,238,.4), rgba(34,211,238,0) 70%); }
+  .sA .bgfx .blob.b3 { width: 520px; height: 420px; top: -110px; right: -90px;
+    background: radial-gradient(circle, rgba(232,121,249,.45), rgba(232,121,249,0) 70%); }
+  .sA .frost .fb1 { width: 420px; height: 420px; top: -10px; left: -130px;
+    background: radial-gradient(circle, rgba(124,58,237,.85), rgba(124,58,237,0) 70%); }
+  .sA .frost .fb2 { width: 360px; height: 360px; top: 190px; left: -10px;
+    background: radial-gradient(circle, rgba(34,211,238,.5), rgba(34,211,238,0) 70%); }
+  .sA .frost .fb3 { width: 520px; height: 420px; top: -40px; left: 214px;
+    background: radial-gradient(circle, rgba(232,121,249,.55), rgba(232,121,249,0) 70%); }
+  .sA .titlebar { background: rgba(24,17,42,.55); border-bottom: 1px solid rgba(167,139,250,.18); }
+  .sA .lights i:nth-child(1){ background:#FF6B6B } .sA .lights i:nth-child(2){ background:#FFD166 } .sA .lights i:nth-child(3){ background:#6EE7B7 }
+  .sA .win-title { color: #C4B5FD; }
+  .sA .hero-band {
+    background: linear-gradient(115deg, #5B2FCF 0%, #3D55C8 42%, #1D8FB8 100%);
+    box-shadow: 0 18px 42px rgba(70,35,180,.45); color: #fff; }
+  .sA .stat5 .s { background: rgba(124,58,237,.3); border: 1px solid rgba(167,139,250,.32); }
+  .sA .stat5 .s b { color: #DDD6FE; }
+  .sA .stat5 .s span { color: #A78BFA; }
+  .sA .brand .bt { color: #F3EEFF; }
+  .sA .status2 { background: rgba(109,40,217,.34); }
+  .sA .status2 .big { color: #F0E6FF; }
+  .sA .status2 .k, .sA .status2 .sub { color: #C9BAF2; }
+  .sA .nav2 .item { color: #DDD3F8; background: rgba(139,92,246,.22); }
+  .sA .nav2 .item.on { color: #fff; background: rgba(109,40,217,.55); }
+  .sA .nav2 .item .ic { background: linear-gradient(135deg,#A78BFA,#22D3EE); }
+  .sA .mini2 { background: rgba(109,40,217,.24); }
+  .sA .mini2 .r { color: #B9A9EC; }
+  .sA .mini2 .r b { color: #EDE9FE; }
+  .sA .floatnote { background: rgba(124,58,237,.22); border: 1px solid rgba(167,139,250,.26); color: #9D8FC4; }
+  .sA .card { background: rgba(124,58,237,.18); border: 1px solid rgba(167,139,250,.26); }
+  .sA .card .l1 { color: #EDE9FE; }
+  .sA .card .dot { background: linear-gradient(135deg,#A78BFA,#22D3EE); }
+  .sA .card .st { color: #6EE7B7; }
+  .sA .card .l2 { color: #9D8FC4; }
+  .sA .ribbon { color: #9D8FC4; }
+  .sA .ribbon b { color: #67E8F9; }
+
+  /* ================= B 流霞粉紫 ================= */
+  .sB .win { background: linear-gradient(180deg, #FBEFF5 0%, #F6E4F0 100%); color: #46203E; }
+  .sB .bgfx .blob.b1 { width: 420px; height: 420px; top: -80px; left: -60px;
+    background: radial-gradient(circle, rgba(255,140,110,.5), rgba(255,140,110,0) 70%); }
+  .sB .bgfx .blob.b2 { width: 360px; height: 360px; top: 120px; left: 60px;
+    background: radial-gradient(circle, rgba(232,88,168,.36), rgba(232,88,168,0) 70%); }
+  .sB .bgfx .blob.b3 { width: 520px; height: 420px; top: -110px; right: -90px;
+    background: radial-gradient(circle, rgba(139,92,246,.35), rgba(139,92,246,0) 70%); }
+  .sB .frost .fb1 { width: 420px; height: 420px; top: -10px; left: -130px;
+    background: radial-gradient(circle, rgba(255,140,110,.6), rgba(255,140,110,0) 70%); }
+  .sB .frost .fb2 { width: 360px; height: 360px; top: 190px; left: -10px;
+    background: radial-gradient(circle, rgba(232,88,168,.45), rgba(232,88,168,0) 70%); }
+  .sB .frost .fb3 { width: 520px; height: 420px; top: -40px; left: 214px;
+    background: radial-gradient(circle, rgba(139,92,246,.45), rgba(139,92,246,0) 70%); }
+  .sB .titlebar { background: rgba(255,255,255,.7); border-bottom: 1px solid #F0D8E8; }
+  .sB .lights i:nth-child(1){ background:#FF6B6B } .sB .lights i:nth-child(2){ background:#FFD166 } .sB .lights i:nth-child(3){ background:#6EE7B7 }
+  .sB .win-title { color: #C8509C; }
+  .sB .hero-band {
+    background: linear-gradient(122deg, #FF7A6B 0%, #E858A8 44%, #8B5CF6 100%);
+    box-shadow: 0 18px 42px rgba(200,60,140,.32); color: #fff; }
+  .sB .stat5 .s { background: rgba(255,255,255,.8); border: 1px solid rgba(232,88,168,.18); }
+  .sB .stat5 .s b { color: #D6499C; }
+  .sB .stat5 .s span { color: #B97EAC; }
+  .sB .glass-card { background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.6); }
+  .sB .veil { background: linear-gradient(160deg, rgba(255,255,255,.28), rgba(255,255,255,.12) 60%, rgba(255,255,255,.2)); }
+  .sB .brand .bt { color: #7C2A63; }
+  .sB .status2 { background: rgba(232,88,168,.18); }
+  .sB .status2 .big { color: #A83378; }
+  .sB .status2 .k, .sB .status2 .sub { color: #B0629A; }
+  .sB .nav2 .item { color: #8E3D74; background: rgba(255,255,255,.52); }
+  .sB .nav2 .item.on { color: #fff; background: linear-gradient(100deg, #E858A8, #8B5CF6); }
+  .sB .nav2 .item .ic { background: linear-gradient(135deg,#FF9A7B,#8B5CF6); }
+  .sB .mini2 { background: rgba(255,255,255,.45); }
+  .sB .mini2 .r { color: #A2558C; }
+  .sB .mini2 .r b { color: #7C2A63; }
+  .sB .floatnote { background: rgba(255,255,255,.6); border: 1px solid rgba(232,88,168,.16); color: #A2558C; }
+  .sB .card { background: rgba(255,255,255,.85); border: 1px solid rgba(232,88,168,.16); }
+  .sB .card .l1 { color: #46203E; }
+  .sB .card .dot { background: linear-gradient(135deg,#FF7A6B,#8B5CF6); }
+  .sB .card .st { color: #D6499C; }
+  .sB .card .l2 { color: #A2779A; }
+  .sB .ribbon { color: #A2558C; }
+  .sB .ribbon b { color: #8B5CF6; }
+
+  /* ================= C 晴空蓝绿 ================= */
+  .sC .win { background: linear-gradient(180deg, #EAF2FD 0%, #E3EEF9 100%); color: #173049; }
+  .sC .bgfx .blob.b1 { width: 420px; height: 420px; top: -80px; left: -60px;
+    background: radial-gradient(circle, rgba(59,130,246,.4), rgba(59,130,246,0) 70%); }
+  .sC .bgfx .blob.b2 { width: 360px; height: 360px; top: 120px; left: 60px;
+    background: radial-gradient(circle, rgba(34,211,238,.32), rgba(34,211,238,0) 70%); }
+  .sC .bgfx .blob.b3 { width: 520px; height: 420px; top: -110px; right: -90px;
+    background: radial-gradient(circle, rgba(52,211,153,.35), rgba(52,211,153,0) 70%); }
+  .sC .frost .fb1 { width: 420px; height: 420px; top: -10px; left: -130px;
+    background: radial-gradient(circle, rgba(59,130,246,.5), rgba(59,130,246,0) 70%); }
+  .sC .frost .fb2 { width: 360px; height: 360px; top: 190px; left: -10px;
+    background: radial-gradient(circle, rgba(34,211,238,.4), rgba(34,211,238,0) 70%); }
+  .sC .frost .fb3 { width: 520px; height: 420px; top: -40px; left: 214px;
+    background: radial-gradient(circle, rgba(52,211,153,.45), rgba(52,211,153,0) 70%); }
+  .sC .titlebar { background: rgba(255,255,255,.72); border-bottom: 1px solid #D5E4F5; }
+  .sC .lights i:nth-child(1){ background:#FF6B6B } .sC .lights i:nth-child(2){ background:#FFD166 } .sC .lights i:nth-child(3){ background:#6EE7B7 }
+  .sC .win-title { color: #2E72D2; }
+  .sC .hero-band {
+    background: linear-gradient(124deg, #2E72D2 0%, #1D9BC7 48%, #2FB28C 100%);
+    box-shadow: 0 18px 42px rgba(37,110,200,.28); color: #fff; }
+  .sC .stat5 .s { background: rgba(255,255,255,.8); border: 1px solid rgba(45,114,210,.16); }
+  .sC .stat5 .s b { color: #1D8FC7; }
+  .sC .stat5 .s span { color: #7592B4; }
+  .sC .glass-card { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.65); }
+  .sC .veil { background: linear-gradient(160deg, rgba(255,255,255,.3), rgba(255,255,255,.14) 60%, rgba(255,255,255,.22)); }
+  .sC .brand .bt { color: #1D4E7C; }
+  .sC .status2 { background: rgba(45,114,210,.16); }
+  .sC .status2 .big { color: #1D5E9E; }
+  .sC .status2 .k, .sC .status2 .sub { color: #5B87B8; }
+  .sC .nav2 .item { color: #2C5E8E; background: rgba(255,255,255,.55); }
+  .sC .nav2 .item.on { color: #fff; background: linear-gradient(100deg, #2E72D2, #1D9BC7); }
+  .sC .nav2 .item .ic { background: linear-gradient(135deg,#7DD3FC,#6EE7B7); }
+  .sC .mini2 { background: rgba(255,255,255,.48); }
+  .sC .mini2 .r { color: #5B87B8; }
+  .sC .mini2 .r b { color: #1D4E7C; }
+  .sC .floatnote { background: rgba(255,255,255,.6); border: 1px solid rgba(45,114,210,.14); color: #5B87B8; }
+  .sC .card { background: rgba(255,255,255,.88); border: 1px solid rgba(45,114,210,.14); }
+  .sC .card .l1 { color: #173049; }
+  .sC .card .dot { background: linear-gradient(135deg,#2E72D2,#2FB28C); }
+  .sC .card .st { color: #1D8FC7; }
+  .sC .card .l2 { color: #7592B4; }
+  .sC .ribbon { color: #5B87B8; }
+  .sC .ribbon b { color: #1D8FC7; }
+</style>
+</head>
+<body>
+  <div class="page-title">NAS 同步助手 · <span style="font-size:13px;color:#C084FC">静态真玻璃导航</span></div>
+  <div class="page-sub">
+    动效全部移除（干净、克制）。透明感用教程里的<b>「模糊克隆」技法</b>做实：玻璃内部放着背景光晕的副本，
+    用元素自身的 blur 模糊（<b>任何渲染器都支持</b>，不像背景模糊会静默失效）——所以你现在看到玻璃里的彩色柔光
+    就是「透过去并被磨砂」的背景本身，玻璃的透明与折射一目了然。另配半透明白纱 + 上亮下暗的玻璃厚度边 + 一道静止高光。
+  </div>
+
+  <!-- ================ A ================ -->
+  <div class="block sA">
+    <div class="dir-head">
+      <div class="dir-name"><span class="letter" style="background:linear-gradient(135deg,#8B5CF6,#22D3EE);color:#fff">A</span>紫青极光 · 静态真玻璃</div>
+      <div class="dir-tag">玻璃里透着紫青光晕（模糊的背景本身）· 厚边静光</div>
+    </div>
+    <div class="win">
+      <div class="bgfx"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div></div>
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="win-title">NAS 同步助手</div>
+      </div>
+      <div class="content">
+        <div class="hero-band">
+          <div class="htext">
+            <div class="k">S Y N C　·　实 时 状 态</div>
+            <div class="big">已同步</div>
+            <div class="sub">所有文件都是最新的 · 今天 15:17 · 本轮 51s</div>
+          </div>
+          <div class="hchips">
+            <div class="s"><b>20,945</b><span>文 件</span></div>
+            <div class="s"><b>44.4 GB</b><span>容 量</span></div>
+            <div class="s"><b>12 / 3</b><span>传 / 收</span></div>
+          </div>
+        </div>
+        <div class="stat5">
+          <div class="s"><b>20,945</b><span>文 件</span></div>
+          <div class="s"><b>44.4 GB</b><span>容 量</span></div>
+          <div class="s"><b>51s</b><span>上 轮</span></div>
+          <div class="s"><b>88</b><span>跳 过</span></div>
+          <div class="s"><b>0</b><span>错 误</span></div>
+        </div>
+        <div class="cards">
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–高中物理题<span class="st">已是最新 · 51s</span></div>
+            <div class="l2">12,705 个文件 · 25.0 GB · 双向 · ~/微云同步助手(260957336)/B–高中物理题 ↔ /B-高中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–初中物理题<span class="st">已是最新 · 38s</span></div>
+            <div class="l2">8,240 个文件 · 19.4 GB · 双向 · ~/微云同步助手(260957336)/B–初中物理题 ↔ /B-初中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>组网：内置模式 · 已连接<span class="st">NAS 37ms</span></div>
+            <div class="l2">100.95.107.86 · 2 台设备在线 · 备用 nas.tail47e5b0.ts.net</div>
+          </div>
+        </div>
+        <div class="ribbon">
+          <span>下轮自动同步 <b>4 分 32 秒</b> 后</span>
+          <span>本地改动 <b>即时同步</b></span>
+          <span>今日 <b>12 传 · 3 收</b></span>
+          <span style="margin-left:auto">⚙ 设置 · 保存即生效</span>
+        </div>
+      </div>
+      <div class="glass-card">
+        <div class="frost"><div class="fb fb1"></div><div class="fb fb2"></div><div class="fb fb3"></div></div>
+        <div class="veil"></div>
+        <div class="sheen"></div>
+        <div class="brand">
+          <svg width="30" height="30" viewBox="0 0 256 256">
+            <defs><linearGradient id="ia" x1="30" y1="20" x2="226" y2="236"><stop offset="0" stop-color="#A78BFA"/><stop offset=".5" stop-color="#6D28D9"/><stop offset="1" stop-color="#0E7490"/></linearGradient></defs>
+            <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ia)"/>
+            <path d="M82 120 a52 52 0 0 1 84 -24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+            <path d="M174 138 a52 52 0 0 1 -84 24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+          </svg>
+          <div><div class="bt">NAS 同步助手</div><div class="bs">N A S　S Y N C</div></div>
+        </div>
+        <div class="status2">
+          <div class="k">实 时 状 态</div>
+          <div class="big">已同步</div>
+          <div class="sub">今天 15:17 · 51s · 跳过 88</div>
+        </div>
+        <div class="nav2">
+          <div class="item on"><div class="ic"></div>状态总览</div>
+          <div class="item"><div class="ic"></div>同步文件夹</div>
+          <div class="item"><div class="ic"></div>组网管理</div>
+          <div class="item"><div class="ic"></div>设置</div>
+        </div>
+        <div class="mini2">
+          <div class="r"><span>文件总数</span><b>20,945</b></div>
+          <div class="r"><span>下轮同步</span><b>4 分 32 秒</b></div>
+          <div class="r"><span>本地改动</span><b>即时同步</b></div>
+        </div>
+      </div>
+      <div class="floatnote">玻璃内的柔光＝背景光晕的模糊副本 · 无任何动效 · 静态即高级</div>
+    </div>
+  </div>
+
+  <!-- ================ B ================ -->
+  <div class="block sB">
+    <div class="dir-head">
+      <div class="dir-name"><span class="letter" style="background:linear-gradient(135deg,#FF7A6B,#8B5CF6);color:#fff">B</span>流霞粉紫 · 静态真玻璃</div>
+      <div class="dir-tag">粉玻璃里透着暖光晕 · 乳白霜面厚边</div>
+    </div>
+    <div class="win">
+      <div class="bgfx"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div></div>
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="win-title">NAS 同步助手</div>
+      </div>
+      <div class="content">
+        <div class="hero-band">
+          <div class="htext">
+            <div class="k">S Y N C　·　实 时 状 态</div>
+            <div class="big">已同步</div>
+            <div class="sub">所有文件都是最新的 · 今天 15:17 · 本轮 51s</div>
+          </div>
+          <div class="hchips">
+            <div class="s"><b>20,945</b><span>文 件</span></div>
+            <div class="s"><b>44.4 GB</b><span>容 量</span></div>
+            <div class="s"><b>12 / 3</b><span>传 / 收</span></div>
+          </div>
+        </div>
+        <div class="stat5">
+          <div class="s"><b>20,945</b><span>文 件</span></div>
+          <div class="s"><b>44.4 GB</b><span>容 量</span></div>
+          <div class="s"><b>51s</b><span>上 轮</span></div>
+          <div class="s"><b>88</b><span>跳 过</span></div>
+          <div class="s"><b>0</b><span>错 误</span></div>
+        </div>
+        <div class="cards">
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–高中物理题<span class="st">已是最新 · 51s</span></div>
+            <div class="l2">12,705 个文件 · 25.0 GB · 双向 · ~/微云同步助手(260957336)/B–高中物理题 ↔ /B-高中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–初中物理题<span class="st">已是最新 · 38s</span></div>
+            <div class="l2">8,240 个文件 · 19.4 GB · 双向 · ~/微云同步助手(260957336)/B–初中物理题 ↔ /B-初中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>组网：内置模式 · 已连接<span class="st">NAS 37ms</span></div>
+            <div class="l2">100.95.107.86 · 2 台设备在线 · 备用 nas.tail47e5b0.ts.net</div>
+          </div>
+        </div>
+        <div class="ribbon">
+          <span>下轮自动同步 <b>4 分 32 秒</b> 后</span>
+          <span>本地改动 <b>即时同步</b></span>
+          <span>今日 <b>12 传 · 3 收</b></span>
+          <span style="margin-left:auto">⚙ 设置 · 保存即生效</span>
+        </div>
+      </div>
+      <div class="glass-card">
+        <div class="frost"><div class="fb fb1"></div><div class="fb fb2"></div><div class="fb fb3"></div></div>
+        <div class="veil"></div>
+        <div class="sheen"></div>
+        <div class="brand">
+          <svg width="30" height="30" viewBox="0 0 256 256">
+            <defs><linearGradient id="ib" x1="30" y1="20" x2="226" y2="236"><stop offset="0" stop-color="#FF9A7B"/><stop offset=".5" stop-color="#E858A8"/><stop offset="1" stop-color="#7C3AED"/></linearGradient></defs>
+            <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ib)"/>
+            <path d="M82 120 a52 52 0 0 1 84 -24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+            <path d="M174 138 a52 52 0 0 1 -84 24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+          </svg>
+          <div><div class="bt">NAS 同步助手</div><div class="bs">N A S　S Y N C</div></div>
+        </div>
+        <div class="status2">
+          <div class="k">实 时 状 态</div>
+          <div class="big">已同步</div>
+          <div class="sub">今天 15:17 · 51s · 跳过 88</div>
+        </div>
+        <div class="nav2">
+          <div class="item on"><div class="ic"></div>状态总览</div>
+          <div class="item"><div class="ic"></div>同步文件夹</div>
+          <div class="item"><div class="ic"></div>组网管理</div>
+          <div class="item"><div class="ic"></div>设置</div>
+        </div>
+        <div class="mini2">
+          <div class="r"><span>文件总数</span><b>20,945</b></div>
+          <div class="r"><span>下轮同步</span><b>4 分 32 秒</b></div>
+          <div class="r"><span>本地改动</span><b>即时同步</b></div>
+        </div>
+      </div>
+      <div class="floatnote">玻璃内的柔光＝背景光晕的模糊副本 · 无任何动效 · 静态即高级</div>
+    </div>
+  </div>
+
+  <!-- ================ C ================ -->
+  <div class="block sC">
+    <div class="dir-head">
+      <div class="dir-name"><span class="letter" style="background:linear-gradient(135deg,#3B82F6,#34D399);color:#fff">C</span>晴空蓝绿 · 静态真玻璃</div>
+      <div class="dir-tag">清玻璃里透着蓝绿光晕 · 冰霜白边静光</div>
+    </div>
+    <div class="win">
+      <div class="bgfx"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div></div>
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="win-title">NAS 同步助手</div>
+      </div>
+      <div class="content">
+        <div class="hero-band">
+          <div class="htext">
+            <div class="k">S Y N C　·　实 时 状 态</div>
+            <div class="big">已同步</div>
+            <div class="sub">所有文件都是最新的 · 今天 15:17 · 本轮 51s</div>
+          </div>
+          <div class="hchips">
+            <div class="s"><b>20,945</b><span>文 件</span></div>
+            <div class="s"><b>44.4 GB</b><span>容 量</span></div>
+            <div class="s"><b>12 / 3</b><span>传 / 收</span></div>
+          </div>
+        </div>
+        <div class="stat5">
+          <div class="s"><b>20,945</b><span>文 件</span></div>
+          <div class="s"><b>44.4 GB</b><span>容 量</span></div>
+          <div class="s"><b>51s</b><span>上 轮</span></div>
+          <div class="s"><b>88</b><span>跳 过</span></div>
+          <div class="s"><b>0</b><span>错 误</span></div>
+        </div>
+        <div class="cards">
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–高中物理题<span class="st">已是最新 · 51s</span></div>
+            <div class="l2">12,705 个文件 · 25.0 GB · 双向 · ~/微云同步助手(260957336)/B–高中物理题 ↔ /B-高中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>B–初中物理题<span class="st">已是最新 · 38s</span></div>
+            <div class="l2">8,240 个文件 · 19.4 GB · 双向 · ~/微云同步助手(260957336)/B–初中物理题 ↔ /B-初中物理题</div>
+          </div>
+          <div class="card">
+            <div class="l1"><span class="dot"></span>组网：内置模式 · 已连接<span class="st">NAS 37ms</span></div>
+            <div class="l2">100.95.107.86 · 2 台设备在线 · 备用 nas.tail47e5b0.ts.net</div>
+          </div>
+        </div>
+        <div class="ribbon">
+          <span>下轮自动同步 <b>4 分 32 秒</b> 后</span>
+          <span>本地改动 <b>即时同步</b></span>
+          <span>今日 <b>12 传 · 3 收</b></span>
+          <span style="margin-left:auto">⚙ 设置 · 保存即生效</span>
+        </div>
+      </div>
+      <div class="glass-card">
+        <div class="frost"><div class="fb fb1"></div><div class="fb fb2"></div><div class="fb fb3"></div></div>
+        <div class="veil"></div>
+        <div class="sheen"></div>
+        <div class="brand">
+          <svg width="30" height="30" viewBox="0 0 256 256">
+            <defs><linearGradient id="ic" x1="30" y1="20" x2="226" y2="236"><stop offset="0" stop-color="#60A5FA"/><stop offset=".5" stop-color="#22D3EE"/><stop offset="1" stop-color="#34D399"/></linearGradient></defs>
+            <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#ic)"/>
+            <path d="M82 120 a52 52 0 0 1 84 -24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+            <path d="M174 138 a52 52 0 0 1 -84 24" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+          </svg>
+          <div><div class="bt">NAS 同步助手</div><div class="bs">N A S　S Y N C</div></div>
+        </div>
+        <div class="status2">
+          <div class="k">实 时 状 态</div>
+          <div class="big">已同步</div>
+          <div class="sub">今天 15:17 · 51s · 跳过 88</div>
+        </div>
+        <div class="nav2">
+          <div class="item on"><div class="ic"></div>状态总览</div>
+          <div class="item"><div class="ic"></div>同步文件夹</div>
+          <div class="item"><div class="ic"></div>组网管理</div>
+          <div class="item"><div class="ic"></div>设置</div>
+        </div>
+        <div class="mini2">
+          <div class="r"><span>文件总数</span><b>20,945</b></div>
+          <div class="r"><span>下轮同步</span><b>4 分 32 秒</b></div>
+          <div class="r"><span>本地改动</span><b>即时同步</b></div>
+        </div>
+      </div>
+      <div class="floatnote">玻璃内的柔光＝背景光晕的模糊副本 · 无任何动效 · 静态即高级</div>
+    </div>
+  </div>
+
+</body>
+</html>
