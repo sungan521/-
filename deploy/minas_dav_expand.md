@@ -13,6 +13,10 @@
 - 对外提供 WebDAV（默认端口 5010）；
 - `Depth: infinity` 的 PROPFIND 在**本机回环**递归展开后合并成一个 207 返回；
   几百次隧道往返 → 一次请求，扫描从 ~90 秒降到几秒；
+- **变更通道**（`--watch /pool0/data`）：用 inotify 监听存储树（内核事件、
+  零磁盘读），对外提供 `GET /__changes?since=N`（仿 RFC 6578 语义）。
+  同步助手借此**只同步变化的文件**（秒级），全量扫描降为 24 小时一次的兜底；
+  适配器重启/事件积压时自动通知客户端转全量，不丢变更；
 - 其余请求原样透传（上传/下载/删除/MOVE 都走它，同步助手无感）。
 
 ## 对 NAS 的影响
@@ -35,9 +39,10 @@ scp minas_dav_expand.py user@NAS_IP:/tmp/
 # 2. 在 NAS 上确认有 python3（小米智能存储一般是有的）
 python3 -V
 
-# 3. 后台启动（默认 5010 → 本机 5000）
+# 3. 后台启动（默认 5010 → 本机 5000；--watch 开变更通道）
 nohup python3 /tmp/minas_dav_expand.py --port 5010 \
-      --upstream https://127.0.0.1:5000 >/tmp/expand.log 2>&1 &
+      --upstream https://127.0.0.1:5000 \
+      --watch /pool0/data >/tmp/expand.log 2>&1 &
 
 # 4. 回电脑上验证
 curl -u 用户名:密码 -X PROPFIND -H 'Depth: infinity' \
