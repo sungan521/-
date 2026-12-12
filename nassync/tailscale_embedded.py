@@ -21,7 +21,7 @@ from pathlib import Path
 
 log = logging.getLogger("nassync.embedded")
 
-SOCKS_PORT = 1055
+SOCKS_PORT = 18085   # 避开常见本地代理端口（1080/7897/1055…），防止与用户代理撞车
 PIPE_NAME = "Tailscale-NasSync"
 
 
@@ -81,14 +81,10 @@ class EmbeddedTailscale:
             return 1, str(e)
 
     def status_text(self) -> tuple[str, bool]:
-        """返回 (状态描述, 是否已连接)。以 status --json 的 BackendState 为准。"""
-        import json
+        """返回 (状态描述, 是否已连接)。复用 status_cached，不重复起子进程。"""
+        from . import tailscale as ts
 
-        code, out = self._cli("status", "--json", timeout=12)
-        try:
-            state = (json.loads(out) or {}).get("BackendState") or ""
-        except Exception:
-            state = ""
+        st = ts.status_cached()
         mapping = {
             "Running": ("已连接", True),
             "Starting": ("连接中…", False),
@@ -97,19 +93,29 @@ class EmbeddedTailscale:
             "Stopped": ("已断开", False),
             "NoState": ("未登录", False),
         }
-        return mapping.get(state, (state or "未知", False))
+        return mapping.get(st.state, (st.state or "未知", False))
 
     # ---------------- 生命周期 ----------------
 
     def start(self) -> None:
-        """按模式启动。系统已装则借用；否则起内置守护进程。"""
+        """按模式启动。系统守护进程可用则借用；否则起内置守护进程。"""
         from .tailscale import find_cli
 
-        if find_cli():
-            self.mode = "system"
-            log.info("组网模式: 系统 Tailscale")
-            self._ensure_up()
-            return
+        cli = find_cli()
+        if cli:
+            # 有 CLI 不等于守护进程在跑（如只装了命令行没启动服务），必须实测
+            try:
+                r = subprocess.run([cli, "status"], capture_output=True, text=True,
+                                   timeout=8)
+                probe = (r.stdout + r.stderr).lower()
+            except Exception:
+                probe = "failed to connect"
+            if "failed to connect" not in probe:
+                self.mode = "system"
+                log.info("组网模式: 系统 Tailscale")
+                self._ensure_up()
+                return
+            log.info("系统 tailscale CLI 存在但守护进程未运行，改用内置模式")
 
         bin_dir = _bin_dir()
         if bin_dir is None:
@@ -120,6 +126,12 @@ class EmbeddedTailscale:
         self.mode = "embedded"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         sock = f"\\\\.\\pipe\\{PIPE_NAME}" if sys.platform == "win32" else str(self.state_dir / "tailscaled.sock")
+        # 守护进程日志超 2MB 轮转，防止无限膨胀
+        try:
+            if self.log_path.exists() and self.log_path.stat().st_size > 2 * 1024 * 1024:
+                self.log_path.replace(Path(str(self.log_path) + ".1"))
+        except OSError:
+            pass
         args = [str(bin_dir / _exe("tailscaled")),
                 "--tun=userspace-networking",
                 f"--socks5-server=127.0.0.1:{SOCKS_PORT}",
@@ -131,8 +143,9 @@ class EmbeddedTailscale:
         logf = self.log_path.open("ab")
         flags = 0x08000000 | 0x00000200  # NO_WINDOW | DETACHED_PROCESS
         env = dict(os.environ)
-        if self.proxy:
-            # 控制服务器（controlplane.tailscale.com）在部分地区需走代理
+        # 控制服务器在部分地区需走代理（格式如 http://127.0.0.1:7897）；
+        # 防呆：无 scheme 的地址 Go 不认、指向内置 SOCKS 自己的（自引用）不能用
+        if self.proxy and "://" in self.proxy and not self.proxy.endswith(f":{SOCKS_PORT}"):
             env["HTTP_PROXY"] = self.proxy
             env["HTTPS_PROXY"] = self.proxy
             env["NO_PROXY"] = "127.0.0.1,localhost"
@@ -146,6 +159,8 @@ class EmbeddedTailscale:
             return
         finally:
             logf.close()
+        from . import tailscale as ts_mod
+        ts_mod.set_embedded_cli([str(bin_dir / _exe("tailscale")), f"--socket={sock}"])
         self._ensure_up()
 
     def _ensure_up(self) -> None:
@@ -175,4 +190,6 @@ class EmbeddedTailscale:
             except Exception:
                 pass
             self._proc = None
+        from . import tailscale as ts_mod
+        ts_mod.set_embedded_cli(None)
         self.mode = "none"

@@ -25,6 +25,18 @@ PY=.venv/bin/python
 echo "==> 安装依赖"
 $PY -m pip install -q -r requirements.txt pyinstaller pyobjc-framework-Cocoa
 
+# 内置 Tailscale 二进制：缺则从 Homebrew 拷入（组网零安装）
+if [ ! -x nassync/assets/tailscale/tailscaled ]; then
+  TB=$(ls /opt/homebrew/opt/tailscale/bin/tailscaled 2>/dev/null | head -1)
+  if [ -n "$TB" ]; then
+    echo "==> 拷入内置 Tailscale 二进制"
+    mkdir -p nassync/assets/tailscale
+    cp /opt/homebrew/opt/tailscale/bin/tailscale "$TB" nassync/assets/tailscale/
+  else
+    echo "⚠ 未找到 Tailscale 二进制（brew install tailscale 可补齐），组网将不可用"
+  fi
+fi
+
 echo "==> 生成 .icns 图标（由 nassync/assets/icon.png 转换）"
 mkdir -p build/AppIcon.iconset
 for s in 16 32 64 128 256 512; do
@@ -40,6 +52,7 @@ $PY -m PyInstaller --windowed --onedir \
   --add-data "nassync/assets:nassync/assets" \
   --collect-all customtkinter \
   --collect-all pystray \
+  --hidden-import requests.contrib.socks \
   --noconfirm main.py
 
 echo "==> 完成：dist/NasSync.app"

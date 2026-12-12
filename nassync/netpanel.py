@@ -222,7 +222,7 @@ class NetPanel:
                 else:
                     ts.disconnect()
                 self._toggle_result = ""
-            except RuntimeError as e:
+            except Exception as e:
                 self._toggle_result = str(e)
 
         threading.Thread(target=work, daemon=True).start()
