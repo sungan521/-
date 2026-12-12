@@ -370,6 +370,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/__changes"):
             self._changes()
             return
+        if self.path.startswith("/__blocks/"):
+            self._blocks()
+            return
+        self._proxy()
+
+    def do_POST(self) -> None:     # noqa: N802
+        if self.path.startswith("/__patch/"):
+            self._patch()
+            return
         self._proxy()
 
     def _changes(self) -> None:
@@ -389,6 +398,165 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    # ---------- 块级 delta（/__blocks 与 /__patch，同步助手专用） ----------
+
+    BLOCK = 4 * 1024 * 1024   # 固定 4MiB 分块（与客户端一致）
+
+    def _dav_path(self, url_path: str) -> str:
+        from urllib.parse import unquote
+
+        return unquote(url_path.split("?", 1)[0])
+
+    def _upstream_blocks(self, dav_path: str):
+        """顺序读上游文件，按块产出 (序号, bytes)。"""
+        resp = self.upstream.request("GET", dav_path, None, {"Authorization": self._auth()})
+        if resp.status != 200:
+            resp.read()
+            raise RuntimeError(f"upstream GET {resp.status}")
+        idx, buf = 0, bytearray()
+        while True:
+            chunk = resp.read(256 * 1024)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            while len(buf) >= self.BLOCK:
+                yield idx, bytes(buf[: self.BLOCK])
+                del buf[: self.BLOCK]
+                idx += 1
+        if buf:
+            yield idx, bytes(buf)
+
+    def _blocks(self) -> None:
+        """GET /__blocks/<path> → {"ok":true,"size":N,"bs":B,"hashes":[...]}"""
+        import hashlib
+
+        dav_path = self._dav_path(self.path[len("/__blocks") :])
+        hashes: list[str] = []
+        size = 0
+        try:
+            for _i, blk in self._upstream_blocks(dav_path):
+                hashes.append(hashlib.sha256(blk).hexdigest())
+                size += len(blk)
+        except Exception as e:
+            self._json(404, {"ok": False, "err": str(e)[:120]})
+            return
+        self._json(200, {"ok": True, "size": size, "bs": self.BLOCK, "hashes": hashes})
+
+    def _json(self, code: int, obj: dict) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _patch(self) -> None:
+        """POST /__patch/<path> —— 块级补丁上传。
+
+        头：X-Block-Size、X-New-Size、X-Reuse(可复用的旧块序号，逗号/连字符区间)
+        体：未复用的新块按序号升序拼接（末块可短）。
+        适配器按序号单趟合并旧文件与新块，再走安全覆盖写（PUT 上游）。
+        """
+        import re as _re
+        import tempfile
+
+        try:
+            bs = int(self.headers.get("X-Block-Size") or self.BLOCK)
+            new_size = int(self.headers.get("X-New-Size") or -1)
+            if bs <= 0 or bs > 64 * 1024 * 1024 or new_size < 0:
+                raise ValueError("bad headers")
+            reuse: set[int] = set()
+            for part in (self.headers.get("X-Reuse") or "").split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                m = _re.match(r"^(\d+)(?:-(\d+))?$", part)
+                if not m:
+                    raise ValueError("bad X-Reuse")
+                a = int(m.group(1))
+                b = int(m.group(2) or a)
+                reuse.update(range(a, min(b, (new_size + bs - 1) // bs) + 1))
+        except Exception as e:
+            self._json(400, {"ok": False, "err": f"bad request: {e}"})
+            return
+
+        dav_path = self._dav_path(self.path[len("/__patch") :])
+        n_blocks = (new_size + bs - 1) // bs if new_size else 0
+        body_left = int(self.headers.get("Content-Length") or -1)
+
+        def take_body(n: int) -> bytes:
+            nonlocal body_left
+            data = bytearray()
+            while len(data) < n:
+                chunk = self.rfile.read(n - len(data))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            if body_left >= 0:
+                body_left -= len(data)
+            return bytes(data)
+
+        try:
+            old_iter = iter(self._upstream_blocks(dav_path))
+            old_next = next(old_iter, None)
+
+            def take_old(i: int) -> bytes:
+                nonlocal old_next
+                while old_next is not None and old_next[0] < i:
+                    old_next = next(old_iter, None)
+                if old_next is not None and old_next[0] == i:
+                    blk = old_next[1]
+                    old_next = next(old_iter, None)
+                    return blk
+                raise RuntimeError(f"reuse block {i} missing in old")
+
+            with tempfile.NamedTemporaryFile("w+b", delete=True) as tmp:
+                wrote = 0
+                for i in range(n_blocks):
+                    need = min(bs, new_size - i * bs)
+                    blk = take_old(i) if i in reuse else take_body(need)
+                    if len(blk) != need:
+                        raise RuntimeError(f"block {i} size mismatch")
+                    tmp.write(blk)
+                    wrote += len(blk)
+                if wrote != new_size:
+                    raise RuntimeError("size mismatch after merge")
+                tmp.seek(0)
+
+                def gen():
+                    while True:
+                        chunk = tmp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        yield chunk
+
+                # 与客户端一致的安全覆盖写：临时名 PUT → MOVE 挪正
+                # （直接 PUT 覆盖会触发该设备「覆盖写不截断」的损坏坑）
+                tmp_path = dav_path + ".nas-sync.tmp"
+                resp = self.upstream.request(
+                    "PUT", tmp_path, gen(),
+                    {"Authorization": self._auth(),
+                     "Content-Length": str(new_size)})
+                resp.read()
+                if resp.status not in (200, 201, 204):
+                    raise RuntimeError(f"upstream PUT {resp.status}")
+                scheme = "https" if self.upstream.tls else "http"
+                port = self.upstream.port
+                netloc = self.upstream.host if (scheme == "https" and port == 443) or \
+                    (scheme == "http" and port == 80) else f"{self.upstream.host}:{port}"
+                dest = f"{scheme}://{netloc}{dav_path}"
+                resp = self.upstream.request(
+                    "MOVE", tmp_path, None,
+                    {"Authorization": self._auth(), "Destination": dest,
+                     "Overwrite": "T"})
+                resp.read()
+                if resp.status not in (201, 204):
+                    raise RuntimeError(f"upstream MOVE {resp.status}")
+        except Exception as e:
+            self._json(502, {"ok": False, "err": str(e)[:160]})
+            return
+        self._json(200, {"ok": True, "size": new_size})
 
     def do_HEAD(self) -> None:     # noqa: N802
         self._proxy()

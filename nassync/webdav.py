@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import quote, unquote, urljoin, urlparse
 
 import requests
@@ -290,6 +291,101 @@ class WebDavClient:
         paths = [(it["p"], int(it.get("d", 0))) for it in data.get("paths", [])]
         return paths, int(data.get("seq", 0)), bool(data.get("ok", False))
 
+    # ---------- 块级 delta（适配器 /__blocks 与 /__patch） ----------
+
+    def _delta_url(self, endpoint: str, rel: str) -> str:
+        tail = quote(self._base_quoted + "/" + rel_key(rel), safe="/")
+        return f"{self._origin}/{endpoint}/{tail}"
+
+    def delta_blocks(self, rel: str) -> dict | None:
+        """取远端文件的分块哈希清单；不适配/失败返回 None（调用方回退整传）。"""
+        try:
+            resp = self.session.get(self._delta_url("__blocks", rel),
+                                    verify=self.session.verify, timeout=60)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            return data if data.get("ok") and data.get("hashes") is not None else None
+        except Exception:
+            return None
+
+    def _delta_upload(self, rel: str, local_path, manifest: dict,
+                      progress=None) -> bool:
+        """块级上传：只传变化块，适配器拼装。返回 True 表示已处理（含免传输）。"""
+        from . import delta as D
+
+        new_size, new_hashes = D.hash_blocks(Path(local_path))
+        old_hashes = list(manifest.get("hashes") or [])
+        bs = int(manifest.get("bs") or D.BLOCK)
+        reuse, send = D.plan(new_hashes, old_hashes)
+        if not send:
+            if progress:
+                progress(new_size or 1, new_size or 1)
+            return True                      # 内容一致，零传输
+        if len(reuse) == 0 or len(send) > len(new_hashes) * 0.8:
+            return False                     # 大半都变了，整传更划算
+        body_len = sum(min(bs, new_size - i * bs) for i in send)
+        reader = _BlockReader(local_path, send, bs, new_size,
+                              progress and (lambda d, _t: progress(d, body_len)))
+        try:
+            resp = self.session.post(
+                self._delta_url("__patch", rel), data=reader,
+                headers={
+                    "X-Block-Size": str(bs),
+                    "X-New-Size": str(new_size),
+                    "X-Reuse": D.reuse_header(reuse),
+                    "Content-Length": str(body_len),
+                },
+                verify=self.session.verify,
+                timeout=(15, max(120, body_len // (1024 * 102)) + 60))
+        finally:
+            reader.close()
+        return resp.status_code == 200
+
+    def _delta_download(self, rel: str, dest_local_path, manifest: dict,
+                        progress=None) -> bool:
+        """块级下载：复用本地旧块，Range 只拉变化块。"""
+        from . import delta as D
+
+        new_size = int(manifest.get("size") or 0)
+        new_hashes = list(manifest.get("hashes") or [])
+        bs = int(manifest.get("bs") or D.BLOCK)
+        if not new_hashes:
+            return False
+        old_hashes: list[str] = []
+        if dest_local_path.exists():
+            _sz, old_hashes = D.hash_blocks(dest_local_path)
+        reuse, send = D.plan(new_hashes, old_hashes)
+        if not send:
+            return True                      # 一致，免传输
+        if len(reuse) == 0 or len(send) > len(new_hashes) * 0.8:
+            return False
+        tmp = dest_local_path.with_suffix(dest_local_path.suffix + ".part")
+        dest_local_path.parent.mkdir(parents=True, exist_ok=True)
+        done = 0
+        with tmp.open("wb") as out:
+            for i in range(len(new_hashes)):
+                need = min(bs, new_size - i * bs)
+                if i in reuse:
+                    with open(dest_local_path, "rb") as old:
+                        old.seek(i * bs)
+                        out.write(old.read(need))
+                else:
+                    resp = self.session.get(
+                        self._url(rel),
+                        headers={"Range": f"bytes={i * bs}-{i * bs + need - 1}"},
+                        verify=self.session.verify, timeout=(15, 120))
+                    if resp.status_code not in (200, 206):
+                        tmp.unlink(missing_ok=True)
+                        return False
+                    out.write(resp.content)
+                done += need
+                if progress:
+                    progress(done, new_size)
+        tmp.replace(dest_local_path)
+        return True
+
+
     def walk(self, rel: str, progress_cb=None) -> tuple[dict[str, RemoteEntry], bool]:
         """递归列出全部文件。
 
@@ -392,7 +488,21 @@ class WebDavClient:
         return None
 
     def download(self, rel: str, dest_local_path, progress=None) -> None:
-        """下载文件；progress(done_bytes, total_bytes) 为字节级进度回调。"""
+        """下载文件；progress(done_bytes, total_bytes) 为字节级进度回调。
+
+        本地已有旧版且文件较大时优先走块级 delta（适配器需在线）；
+        任何失败回退整文件下载。
+        """
+        from . import delta as D
+
+        if dest_local_path.exists() and dest_local_path.stat().st_size >= D.DELTA_MIN:
+            man = self.delta_blocks(rel)
+            if man and int(man.get("size") or 0) >= D.DELTA_MIN:
+                try:
+                    if self._delta_download(rel, dest_local_path, man, progress):
+                        return
+                except Exception:
+                    pass  # 回退整传
         resp = self._request("GET", rel, stream=True, meta=False)
         if resp.status_code == 404:
             raise WebDavError(f"远端不存在: {rel}")
@@ -415,9 +525,21 @@ class WebDavClient:
 
         一律走「临时名 + MOVE」原子替换：小米智能存储的 WebDAV 覆盖已有文件时
         不截断（新内容+旧尾巴、仍返回 204、size 还是旧值），直接 PUT 覆盖会损坏文件。
+        远端已有旧版且文件较大时优先走块级 delta（只传变化块），失败回退整传。
         """
+        from . import delta as D
+
         self.ensure_dir(str(PathOf(rel).parent))
         total = local_path.stat().st_size if hasattr(local_path, "stat") else 0
+
+        if total >= D.DELTA_MIN:
+            man = self.delta_blocks(rel)
+            if man is not None:
+                try:
+                    if self._delta_upload(rel, local_path, man, progress):
+                        return ""      # 块级路径已在适配器侧安全落盘
+                except Exception:
+                    pass              # 回退整传
 
         tmp_rel = rel + ".nas-sync.tmp"
         data = open(local_path, "rb")
@@ -508,3 +630,45 @@ def PathOf(rel: str):
     from pathlib import PurePosixPath
 
     return PurePosixPath(rel.strip("/") or ".")
+
+
+class _BlockReader:
+    """按块序读取本地文件的读取器（自带 __len__ 供 requests 推算 Content-Length）。"""
+
+    def __init__(self, path, indices: list[int], bs: int, total_size: int, cb=None):
+        self._f = open(path, "rb")
+        self._indices = list(indices)
+        self._bs = bs
+        self._total = total_size
+        self._cb = cb
+        self._sent = 0
+        self._buf = b""
+        self._pos = 0
+
+    def __len__(self) -> int:
+        return sum(min(self._bs, self._total - i * self._bs) for i in self._indices)
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            n = len(self) - self._sent
+        out = bytearray()
+        while len(out) < n:
+            if not self._buf:
+                if self._pos >= len(self._indices):
+                    break
+                idx = self._indices[self._pos]
+                self._pos += 1
+                self._f.seek(idx * self._bs)
+                self._buf = self._f.read(min(self._bs, self._total - idx * self._bs))
+                if not self._buf:
+                    break
+            take = min(len(self._buf), n - len(out))
+            out += self._buf[:take]
+            self._buf = self._buf[take:]
+        self._sent += len(out)
+        if self._cb and out:
+            self._cb(self._sent, 0)
+        return bytes(out)
+
+    def close(self) -> None:
+        self._f.close()
