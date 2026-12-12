@@ -10,6 +10,13 @@ __pycache__/
 
 # --- 运行时数据/日志 ---
 *.log
+config.json
+state.db
+tsstate/
+reports/
+
+# --- 内置 Tailscale 二进制（构建时按平台就位，不入库） ---
+nassync/assets/tailscale/
 
 # --- 密钥（严禁入库）---
 deploy/.env
