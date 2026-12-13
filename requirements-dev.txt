@@ -1,0 +1,4 @@
+# 测试专用依赖（应用本体不需要；安装：pip install -r requirements-dev.txt）
+pytest>=8.0
+wsgidav>=4.0          # tests/test_delta.py 的本地 WebDAV 试验服务
+cheroot>=10.0         # wsgidav 的服务端依赖

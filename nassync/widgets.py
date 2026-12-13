@@ -78,6 +78,7 @@ class GradientButton:
     def __init__(self, master, text: str, width: int = 170, height: int = 48,
                  command: Callable[[], None] | None = None):
         self.command = command
+        self.text = text          # 文案烘在图里，留一份引用供测试/辅助功能读取
         pil = _gradient_pill(width, height, ACCENT, ACCENT_2, text, ACCENT_INK)
         pil_hover = _gradient_pill(width, height, ACCENT_HOVER, ACCENT,
                                    text, ACCENT_INK, hover=True)

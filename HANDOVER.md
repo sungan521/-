@@ -1,4 +1,4 @@
-# nas-sync 工作交接（2026-12-12，UI 像素对齐收尾 + NAS 适配器待加固）
+# nas-sync 工作交接（2026-12-12/13，UI=v4 深空薄荷定稿 + 适配器已上线）
 
 > 本文是给「换一台电脑继续做」的完整交接。读完第 0、5、6 节即可开工；其余是背景与证据。
 
@@ -12,12 +12,25 @@
 >   实测 40MB 文件改 2KB → 只传 1 个 4MiB 块；任何失败自动回退整传。
 > - **Windows 端修复**：skin.py 字体链跨平台化（旧版在 Windows 因 Hiragino 缺失启动即崩）；
 >   修合并引入的零传输误判（丢改动）与 infinity 目录泄漏。
-> - 剩余待办：T3（设置界面重设计）、T4（按钮去留）；push 三个本地提交待网络恢复。
+
+> **决策与修复（2026-12-13，mac 侧会话）**：
+> - **UI 验收标准定为 v4 深空薄荷横排布局**（用户拍板「UI 就按最新的来」）；
+>   旧的流霞粉紫验收图与逐像素校准脚本作废（含 `tests/ui_composite.py`、`tests/ui_diff.py`，已删除）。
+>   视觉验收用 `tests/shot_v4.py`（需屏幕录制权限）；无头骨架验收用 `tests/ui_smoke.py`。
+> - **冲突仲裁语义定稿**：两边都改、内容不同、mtime 差在 2.5s 容差内分不出先后 → **倾向上传（本地赢）**，
+>   防止下载覆盖吞掉本地刚做的改动（`engine.py` 冲突分支，与 `test_engine_rules` 期望一致）。
+> - **回归修复**：补足上述仲裁分支（原零传输修复只修了跳过判定）；changefeed 测试随机端口 +
+>   atexit 兜底清理（固定端口会被崩溃残留的适配器占用→假红）；`tests/test_changefeed.py`
+>   脚手架补齐合并后新增的统计字段；`GradientButton` 保留 `text` 引用供测试读取。
+> - **清理**：删除无引用的 `nassync/skin.py`（旧 Canvas 渲染器）、`assets/mascot.png`、
+>   `assets/icon_src.png`（均在 git 历史 4d078ad 可找回）；新增 `requirements-dev.txt`
+>   （pytest / wsgidav / cheroot，测试专用）。
 
 ## 0. 一句话现状
 
-桌面端（macOS/Windows）NAS 双向同步助手已完整可用（含事件驱动秒级增量与块级 delta）；
-**适配器已加固并部署、5010 变更通道已启用**。设置界面重设计尚未开始。
+桌面端（macOS/Windows）NAS 双向同步助手完整可用（秒级增量 + 块级 delta 已上线）；
+适配器已部署运行于 5010；**UI 以 v4 深空薄荷横排布局为准**（四页原地切换）。
+待办：T3 设置页视觉精修、T4 按钮文案/位置按 v4 复核，以及 mac 真机视觉复核（截屏权限）。
 
 ## 1. 项目是什么
 
@@ -86,59 +99,36 @@ HEAD 为 `c079e4a`（README）。本次一并提交的未入库内容：
 `tests/ui_composite.py`、`tests/ui_diff.py`（由 /tmp 收编，路径已相对化）。
 `refs/`（App Store 截图参考，版权属第三方）**未入库**，留在原电脑上；需要时在新机器重新收集。
 
-## 5. 待办任务（按优先级）
+## 5. 任务状态与待办
 
-### T1（先做）适配器加固 + 更新部署 —— 现场是坏的
-**现场实测（2026-12-12 22:00 左右，经 192.168.31.64:5010）**：
-- 进程在跑（`Server: minas-dav-expand/1.0 Python/3.12.4`），但**是旧版**：`GET /__changes?since=0`
-  被原样转发到上游（新版会自己应答 200 JSON 或 404 "watcher disabled"），说明部署的是加变更通道之前的版本。
-- **PROPFIND 全部卡死**：`B-高中物理题`（12,705 文件）的 `Depth:infinity` 5 分钟无响应；
-  之后连最小目录 `/pool0/data/` 的 `Depth:1` 也 20s 超时；而**直连上游 :5000 同请求 0.1s 返回**。
-  GET 仍正常（0.1s）。疑似大目录递归展开在弱 CPU 上跑飞（可能软链接成环/无上限）拖死 PROPFIND 路径。
-- 同步助手配置仍指 **5000**，所以同步未受影响（先别切 5010）。
+### ✅ T1 适配器加固 + 部署（已完成，线上验收 5/5）
+根因：PROPFIND 请求体**双读死锁**（读 Content-Length 后代理再读一次）+ MOVE 的 Destination 未重写。
+已加：并发展开、深度/条目上限、防环、上游超时；watch 路径用 `/nas/pool0/u625306858/data/家庭云盘`。
+若需重部署/回退：`pkill -f minas_dav_expand`，`scp deploy/minas_dav_expand.py` 后
+`nohup python3 minas_dav_expand.py --listen 0.0.0.0:5010 --upstream https://127.0.0.1:5000 \
+  --watch /nas/pool0/u625306858/data/家庭云盘 >/tmp/expand.log 2>&1 &`（参数以脚本 --help 为准）。
 
-**要改（`deploy/minas_dav_expand.py`）**：
-1. 上游每请求加超时（如 15s）+ 重试一次；展开加**深度上限**（如 32）、**条目上限**（如 5 万）、
-   **防环**（`os.path.realpath` 去重 visited 集合——重点怀疑软链接环）；
-2. 展开改**有界并发**（如 8 线程取目录），合并 XML 流式拼接，控制内存；
-3. 确认 `do_PROPFIND`：`Depth != infinity` 一律快速 `_proxy()`（现场 Depth:1 也卡，需回归验证这条路径）；
-4. 保持 `/__changes` 语义不变（`{"seq","ok","paths":[{p,d}]}`，`since` 单调序号，
-   重启/积压置 `ok=false` 让客户端转全量）。
+### ✅ T2 切端口启用增量（已完成）
+配置已指 5010，`/__changes` 与块级 delta（`/__blocks`/`/__patch`/Range）均在用。
+回退：`pkill -f minas_dav_expand` + 地址端口改回 5000。
 
-**部署/验证（在 NAS 上，SSH）**：
-```sh
-pkill -f minas_dav_expand                      # 先停掉现在卡死的旧进程
-scp deploy/minas_dav_expand.py user@NAS_IP:/tmp/
-nohup python3 /tmp/minas_dav_expand.py --port 5010 \
-      --upstream https://127.0.0.1:5000 --watch /pool0/data >/tmp/expand.log 2>&1 &
-# 验证（可从 Mac 执行；密码用你自己的）：
-#   GET  /pool0/data/           -> 200（秒回）
-#   PROPFIND Depth:1  /pool0/data/ -> 207（秒回）
-#   PROPFIND Depth:infinity B-高中物理题 -> 207 且 entries≈12705（几十秒内）
-#   GET /__changes?since=0 -> 200 JSON（ok/seq/paths）
-#   /tmp/expand.log 有「变更通道已启用」
-```
+### T3 设置页视觉精修（待做）
+v4 已把设置改为**页内面板**（`show_pane("settings")`，不再弹窗）；按深空薄荷设计语言核对
+间距/层级/文案是否已收敛（参考 `v4_settings.png` 与 `design-demos/设置对比.html` 的诉求：清晰、方便）。
 
-### T2 切端口启用增量
-设置里两个地址 5000→5010（`https://192.168.31.64:5010/pool0/data/家庭云盘` 与
-`https://nas.tail47e5b0.ts.net:5010/pool0/data/家庭云盘`）。应用日志出现「[增量 …]」即生效；
-预期每轮 ~93s→约 1s、每日请求 8.6 万→约 1500。回退：`pkill -f minas_dav_expand` + 端口改回 5000。
-
-### T3 设置界面同风格重设计（未开始）
-用 `skin.py` 同一套材质/字阶（参考 `design-demos/设置对比.html`），要求「清晰、方便」，静态无动效。
-
-### T4 按钮去留（等用户拍板）
-验收图卡片下方空区是空的；现保留「立即同步/暂停」两枚按钮（功能必需）。用户可能要求去掉/换位置/改轻量样式。
+### T4 按钮复核（待确认）
+v4 主按钮为 `GradientButton("立即同步")` + `CTkButton("暂停")`（状态区下方，见 `v4_status.png`）。
+旧验收图里该处为空的问题随新设计自然消失——如对文案/位置/尺寸仍有意见，在此迭代。
 
 ### T5 小项
-- 明细卡 l2 长串截断宽度按目标图复核（现 ≤56 字截断）。
-- 说明牌文案现用验收图原文（「玻璃内的柔光＝背景光晕的模糊副本…」），如需产品化文案等用户定。
-- 公网 IPv6 直连方案（当时给过）：日常同步仍建议走 Tailscale（加密不暴露端口）；IPv6 留作部署/应急通道，
-  WebDAV :5000 直接暴露公网有被扫号风险。
+- mac 真机视觉复核：`tests/shot_v4.py` 需先给宿主开屏幕录制权限；无权限时跑 `tests/ui_smoke.py` 做骨架校验。
+- 明细行长串截断宽度按 v4 真机观感复核。
+- 公网 IPv6：日常同步仍走 Tailscale（加密不暴露端口）；IPv6 留作部署/应急通道。
 
 ## 6. 关键技术知识（继续 UI/调试必读，都是踩过的坑）
 
-**验收图坐标校准**：目标图含页面暗底，窗口在图内 x 偏移 −12.5px（`css_x=(img_x+12.5)/2`）、y 无偏移；
+**截图坐标校准（方法论通用，数值属旧设计史料）**：对任意目标截图，先量三件事——裁切偏移、
+标题栏高度、内容区映射；旧流霞粉紫验收图的实测值是 x 偏移 −12.5px（`css_x=(img_x+12.5)/2`）、y 无偏移；
 图内假标题栏 42px；**画布 = 目标图 css_y − 43**（原生标题栏 32px 在画布之上）。窗口实测 920×589=32+557。
 
 **macOS Tk**：`overrideredirect(True)` 是空操作（窗口始终带 32px 原生标题栏）；Canvas 无 `cursor` 选项；
@@ -160,14 +150,14 @@ CTk 6 控件必画底色（真透明只能用 Canvas 图层）。
 veil 渐变 + sheen 描边；**外影在元素背后**——先裁干净底再合成阴影再盖卡，否则影子渗进卡内；
 玻璃卡 z-index 6 的外影会盖住右列卡片左缘（目标图左缘晕染就是这么来的）。
 
-**无头整界面验收法**（无需截屏权限）：`tests/ui_composite.py` monkeypatch
-`ImageTk.PhotoImage.__init__` 存 `_pil` + `Canvas.create_image/itemconfigure` 记录，
-把 `home.py` 的全部图层离线合成到 `render_home_chrome()` 上存 PNG；
-`tests/ui_diff.py` 按上面的校准公式对目标图逐点/逐行比对（12 色点 + 墨迹行）。
-改 UI 后跑这两个脚本自查，**不要拿中间稿去烦用户**（用户明确要求）。
+**UI 验收（v4 架构 = 原生 CTk 控件）**：无头跑 `tests/ui_smoke.py`（构造真实 HomeWindow、
+校验四页骨架/文案/切页，专抓合并后属性缺失类崩溃）；视觉用 `tests/shot_v4.py` 截四页图
+（macOS 需屏幕录制权限）。旧 Canvas+PIL 合成验收法已随旧架构退役（脚本已删）。
+改 UI 后自查，**不要拿中间稿去烦用户**（用户明确要求）。
 
-**设计源**：布局/字号/颜色以 `design-demos/第二季-静态真玻璃.html`（B 变体 CSS）为准，
-像素以验收图为准（HTML 与截图有 1-3px 出入时信截图）。方向门禁记录在 `design-demos/direction-approved.md`。
+**设计源**：当前为 **v4 深空薄荷横排布局**（令牌在 `nassync/theme.py`，组件在 `nassync/widgets.py`，
+参考图 `v4_*.png`）。旧流霞粉紫时代的设计源 `design-demos/第二季-静态真玻璃.html` 与
+`design-demos/direction-approved.md` 仅作历史参考。
 
 ## 7. 验收标准
 
@@ -181,3 +171,47 @@ veil 渐变 + sheen 描边；**外影在元素背后**——先裁干净底再�
 - 配置文件含 NAS 密码与 Tailscale authkey（不入 git）；新机器用设置界面重新填，勿写进仓库。
 - GitHub 推送凭据新机器自备；NAS SSH 建议密钥登录（`nas_deploy` 公钥）。
 - 公网 IPv6 暴露面：SSH 用密钥没事；WebDAV 端口勿长期直暴露公网，日常走 Tailscale。
+
+## 9. 备注：本轮修复的判断点（供另一台电脑复核「是否有必要」）
+
+> 背景：UI 已由用户确认收官（「界面没问题了」）；mac 侧对同步下来的树做了回归修复与清理后推送。
+> 下列每条都是**我做的判断**，理由与复核点写在旁边——在另一台电脑上看时，觉得不必要的可以直接撤
+> （除标注外均可 `git checkout <file>` 找回）。
+
+**判定「有必要」建议保留的（防御性修复，无行为风险）**
+
+1. `engine.py` 冲突仲裁加容差（`l_sig[1] >= r.mtime - MTIME_TOL` → 上传）：
+   原因＝合并的零传输修复只改了跳过判定，仲裁分支仍是裸时间比较，容差内分不出先后时会
+   **下载覆盖本地刚改的文件**（丢改动）。复核点＝若你们更想要「远端赢/两边留档」，改这一行即可；
+   语义与 `tests/test_engine_rules` 的期望一致。
+2. `tests/test_changefeed.py` 随机端口 + atexit 清理：固定 5021 会被崩溃残留的适配器占用 →
+   下次跑出假红（我已误判过一轮）。纯测试健壮性，建议保留。
+3. `tests/test_changefeed.py` 脚手架补齐 `last_files/tx_up/...` 字段：`__new__` 跳过 `__init__`
+   的测试必须随新字段同步维护，否则整套跑不起来。建议保留。
+4. `requirements-dev.txt`（pytest/wsgidav/cheroot）：测试专用依赖，此前靠手工 pip 装，
+   新环境跑 `test_delta` 会莫名失败。若喜欢单文件依赖可并回 `requirements.txt`（不影响打包）。
+
+**判定「有必要」但属清理类（可逆，觉得过度就找回）**
+
+5. 删 `nassync/skin.py`：旧 Canvas+PIL 渲染器，v4 起全库无引用（widgets.py 有自己的跨平台字体链）。
+   复核点＝若另一台机器在途工作还要用它的 `text_run_png`（Hiragino→SFNS→Apple Symbols 三级字形
+   兜底、混排/字距/透明度），`git checkout 4d078ad -- nassync/skin.py` 取回；那套字形知识在 §6 有文字版。
+6. 删 `tests/ui_composite.py`、`tests/ui_diff.py`：旧架构（Canvas 图层离线合成 + 旧验收图逐点比对）
+   的产物，v4 用原生 CTk 控件后前者跑不通、后者的校准对象（流霞粉紫图）已废。
+   复核点＝若未来又做 PIL 图层界面，合成思路可从 4d078ad 找回。
+7. 删 `assets/mascot.png`、`assets/icon_src.png`：旧设计/中间产物，无引用。`icon_src2.png` 保留
+   （现役 `icon.png` 的来源）。
+
+**新添工具与小改动（无争议，说明用途）**
+
+8. `tests/ui_smoke.py`（新）：无头构造真实 HomeWindow，校验四页骨架/文案/切页——专治合并后
+   「新属性没人初始化」的启动崩，且不需要屏幕录制权限。复核点＝断言目前偏骨架级，要更细可加。
+9. `nassync/widgets.py` `GradientButton.text`：文案是烘进图片的，留一份引用供测试/无障碍读取。
+   纯增量字段，建议保留。
+10. `tests/shot_v4.py` 文件头注明 macOS 屏幕录制权限要求（ImageGrab 无权限时的替代做法）。
+
+**顺带提醒（不是问题）**
+
+11. 打包发生在推送之前，`/Applications/NasSync.app` 含上述全部改动；另一台机器重新打包即得一致版本。
+12. T3（设置页视觉精修）、T4（主按钮细节）在 UI 收官后**很可能没必要做了**——是否关闭由你在
+    另一台电脑看完 v4 真机效果后定；关掉的话把 §5 对应条目标记为「取消」即可。

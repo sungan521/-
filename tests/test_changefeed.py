@@ -51,18 +51,39 @@ watch_root = Path(tempfile.mkdtemp())
 (watch_root / "dir1").mkdir()
 (watch_root / "dir1" / "x.txt").write_text("x")
 
+# 随机端口 + atexit 兜底清理：固定端口会被上一次崩溃残留的适配器占用（假红），
+# 崩溃时也不会执行到末尾的 terminate。
+import atexit as _atexit
+import socket as _sock
+_s = _sock.socket()
+_s.bind(("127.0.0.1", 0))
+_PORT = _s.getsockname()[1]
+_s.close()
+
 adapter = subprocess.Popen(
     [sys.executable, str(_DEPLOY_PY),
-     "--listen", "127.0.0.1:5021",
+     "--listen", f"127.0.0.1:{_PORT}",
      "--upstream", "http://127.0.0.1:9",      # 无上游，变更通道不依赖它
      "--watch", str(watch_root)],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _kill_adapter():
+    if adapter.poll() is None:
+        adapter.terminate()
+        try:
+            adapter.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            adapter.kill()
+
+
+_atexit.register(_kill_adapter)
 time.sleep(1.0)
 
 
 def fetch(since):
     with urllib.request.urlopen(
-            f"http://127.0.0.1:5021/__changes?since={since}", timeout=5) as r:
+            f"http://127.0.0.1:{_PORT}/__changes?since={since}", timeout=5) as r:
         return json.loads(r.read())
 
 

@@ -1,4 +1,11 @@
-"""v4 横排界面截图：四个页面分别验收。"""
+"""v4 横排界面截图：四个页面分别验收。
+
+用法：.venv/bin/python tests/shot_v4.py   （在仓库根执行）
+依赖屏幕捕获权限：Windows 自带可用；macOS 需在 系统设置→隐私与安全性→屏幕录制
+里给运行它的宿主（终端/应用）授权，否则 PIL ImageGrab 报
+"could not create image from display"。无权限的环境改用 tests/ui_smoke.py 做无头骨架校验，
+视觉部分由用户本人看真机窗口。
+"""
 import sys
 import time
 from pathlib import Path
