@@ -96,7 +96,9 @@ class FakeClient:
         return RemoteEntry(path=rel, is_dir=False, size=1, mtime=1.0, etag="e")
     def delete(self, rel): pass
     def upload(self, rel, lp, progress=None): return "e"
-    def download(self, rel, dest, progress=None): pass
+    def download(self, rel, dest, progress=None):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"x")
     def ensure_dir(self, rel): pass
 
 class FakePair:
@@ -123,6 +125,13 @@ svc.current_file = ""
 svc.progress = -1
 svc.last_summary = ""
 svc.last_skipped = []
+svc.last_files = 0
+svc.last_bytes = 0
+svc.tx_up = 0
+svc.tx_down = 0
+svc._last_incomplete = False
+svc._incomplete_streak = 0
+svc.pair_stats = {}
 svc.tray = None
 from nassync.state import StateDB
 svc.db = StateDB(str(tmp / "s.db"))

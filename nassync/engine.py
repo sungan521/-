@@ -343,7 +343,9 @@ class SyncEngine:
             new_state[rel] = (l_sig[0], l_sig[1], r_ent.mtime, r_ent.etag)
             return
         # 内容确实不同：按修改时间留新弃旧，新者直接覆盖旧者，不留副本（省空间）
-        if l_sig[1] >= (r_ent.mtime or 0):
+        # 时间差在 MTIME_TOL 内分不出先后（如同步后随即改动）→ 倾向上传，
+        # 避免下载覆盖把本地刚做的改动静默吞掉。
+        if l_sig[1] >= (r_ent.mtime or 0) - MTIME_TOL:
             meta, reason = self._upload_tracked(rel, lp, l_sig, notify)
             if meta is None:
                 notify("skipped")
