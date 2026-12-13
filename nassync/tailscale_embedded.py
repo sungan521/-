@@ -52,6 +52,7 @@ class EmbeddedTailscale:
         self.log_path = self.appdata / "ts-embedded.log"
         self.mode = "none"        # system | embedded | none
         self._proc: subprocess.Popen | None = None
+        self._keepalive: subprocess.Popen | None = None
         self._socks = f"socks5h://127.0.0.1:{SOCKS_PORT}"
 
     # ---------------- 查询 ----------------
@@ -161,7 +162,27 @@ class EmbeddedTailscale:
             logf.close()
         from . import tailscale as ts_mod
         ts_mod.set_embedded_cli([str(bin_dir / _exe("tailscale")), f"--socket={sock}"])
+        self._start_keepalive(bin_dir, sock)
         self._ensure_up()
+
+    def _start_keepalive(self, bin_dir: Path, sock: str) -> None:
+        """常驻一条 LocalAPI 连接（debug daemon-logs 流）。
+
+        Windows 非管理员跑 tailscaled 必须 --windows-mode=dev，而 dev 模式把
+        守护生命周期挂在客户端连接上：最后一个客户端断开即掉线（tailscale up
+        一次性命令退出就会触发，登录/路由随之被拆掉）。等价 GUI 的做法就是
+        常挂一个客户端——没有它内置模式会反复掉线，SOCKS 永远不通。
+        """
+        if sys.platform != "win32":
+            return  # macOS/类 Unix 的 dev 守护无此生命周期问题
+        try:
+            self._keepalive = subprocess.Popen(
+                [str(bin_dir / _exe("tailscale")), f"--socket={sock}",
+                 "debug", "daemon-logs"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=0x08000000 | 0x00000200)
+        except Exception as e:
+            log.warning("组网常驻连接启动失败（内置模式可能随 CLI 退出掉线）: %r", e)
 
     def _ensure_up(self) -> None:
         for _ in range(20):   # 等守护进程就绪
@@ -181,6 +202,12 @@ class EmbeddedTailscale:
 
     def stop(self) -> None:
         if self.mode == "embedded" and self._proc is not None:
+            if self._keepalive is not None:
+                try:
+                    self._keepalive.terminate()
+                except Exception:
+                    pass
+                self._keepalive = None
             try:
                 self._cli("down", timeout=10)
             except Exception:
