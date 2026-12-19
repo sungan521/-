@@ -349,7 +349,7 @@ class HomeWindow:
             pass
         ctk.CTkLabel(win, text="想从哪一侧开始？", font=TITLE, text_color=TEXT,
                      fg_color="transparent").pack(pady=(26, 2))
-        ctk.CTkLabel(win, text="无论从哪边开始，建立后都是双向自动同步",
+        ctk.CTkLabel(win, text="每对各自独立：本地目录只和 NAS 上的同名目录同步，互不影响",
                      font=BODY_SM, text_color=TEXT_3,
                      fg_color="transparent").pack(pady=(0, 16))
         row = ctk.CTkFrame(win, fg_color="transparent")
@@ -372,9 +372,9 @@ class HomeWindow:
             for ch in inner.winfo_children():
                 ch.bind("<Button-1>", lambda _e: command())
 
-        card(row, "☁ → 本机", "选择 NAS 上的文件夹\n备份/同步到本地",
+        card(row, "☁ → 本机", "选择 NAS 上的文件夹\n本地建同名目录同步",
              lambda: (win.destroy(), self._add_from_nas()))
-        card(row, "本机 → ☁", "选择本地的文件夹\n上传/同步到 NAS",
+        card(row, "本机 → ☁", "选择本地的文件夹\nNAS 建同名目录同步",
              lambda: (win.destroy(), self._add_from_local()))
         ctk.CTkButton(win, text="取消", width=100, height=32, corner_radius=8,
                       fg_color="transparent", hover_color=SURFACE_3, border_width=1,
@@ -395,11 +395,111 @@ class HomeWindow:
                     cfg.webdav.username, cfg.webdav.password,
                     verify_ssl=cfg.webdav.verify_ssl)
             except Exception as e:
-                self.root.after(0, lambda: self._toast(f"连接失败：{str(e)[:50]}"))
+                from tkinter import messagebox
+
+                def fail(msg=str(e)):
+                    messagebox.showerror(
+                        "连接失败",
+                        "连不上 NAS，添加同步对无法继续（本地文件夹还没有保存）。\n\n"
+                        f"{msg[:120]}\n\n"
+                        "请检查：\n"
+                        "· 本机与 NAS 在同一网络，或 Tailscale 已连接\n"
+                        "· 「设置」里的 NAS 地址与端口正确（适配器模式走 5010）",
+                        parent=self.root)
+
+                self.root.after(0, fail)
                 return
             self.root.after(0, lambda: ok_cb(client))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _confirm_pair(self, local: str, remote: str,
+                      default_dir: str = "both") -> str | None:
+        """建对前确认：展示映射、可改 NAS 路径、选方向。返回 direction 或 None（取消）。
+
+        规则：每对只对应 NAS 上一个专属目录；不支持镜像整个根目录（会把 NAS 上
+        所有目录都拉进本地、把本地内容散落到根目录）。
+        """
+        result: dict = {"dir": None}
+        win = ctk.CTkToplevel(self.root)
+        win.title("确认同步对")
+        win.geometry("560x380")
+        win.configure(fg_color=BG)
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.grab_set()
+        win.lift()
+        try:
+            from .branding import polish_window
+
+            polish_window(win)
+        except Exception:
+            pass
+
+        ctk.CTkLabel(win, text="将建立同步对", font=TITLE, text_color=TEXT,
+                     fg_color="transparent").pack(pady=(20, 8))
+        box = ctk.CTkFrame(win, fg_color=SURFACE, corner_radius=RADIUS_MD,
+                           border_width=1, border_color=BORDER)
+        box.pack(fill="x", padx=24, pady=4)
+        for k, v in (("本地", local), ("NAS", remote)):
+            row = ctk.CTkFrame(box, fg_color="transparent")
+            row.pack(fill="x", padx=14, pady=7)
+            ctk.CTkLabel(row, text=k, font=BODY_SM, text_color=TEXT_3,
+                         fg_color="transparent", width=34, anchor="w").pack(side="left")
+            ctk.CTkLabel(row, text=v, font=BODY, text_color=TEXT,
+                         fg_color="transparent", anchor="w").pack(side="left", fill="x", expand=True)
+
+        erow = ctk.CTkFrame(win, fg_color="transparent")
+        erow.pack(fill="x", padx=24, pady=(10, 0))
+        ctk.CTkLabel(erow, text="NAS 目录", font=BODY_SM, text_color=TEXT_3,
+                     fg_color="transparent").pack(side="left")
+        var_remote = ctk.StringVar(value=remote)
+        ctk.CTkEntry(erow, textvariable=var_remote, height=32, corner_radius=8,
+                     fg_color=SURFACE_2, border_color=BORDER, text_color=TEXT,
+                     font=BODY).pack(side="left", fill="x", expand=True, padx=(8, 0))
+        ctk.CTkLabel(win, text="默认与本地同名；NAS 上不存在会自动创建。不支持填根目录 /。",
+                     font=BODY_SM, text_color=TEXT_3, fg_color="transparent").pack(anchor="w", padx=24)
+
+        ctk.CTkLabel(win, text="同步方向", font=BODY_SM, text_color=TEXT_3,
+                     fg_color="transparent").pack(anchor="w", padx=24, pady=(12, 0))
+        var_dir = ctk.StringVar(value=default_dir)
+        drow = ctk.CTkFrame(win, fg_color="transparent")
+        drow.pack(fill="x", padx=24)
+        for val, label in (("both", "双向同步"), ("upload", "仅上传备份"),
+                           ("download", "仅下载")):
+            ctk.CTkRadioButton(drow, text=label, variable=var_dir, value=val,
+                               font=BODY, text_color=TEXT, fg_color=ACCENT,
+                               border_color=BORDER, hover_color=ACCENT,
+                               fg_color_selected=ACCENT).pack(side="left", padx=(0, 16))
+
+        bar = ctk.CTkFrame(win, fg_color="transparent")
+        bar.pack(fill="x", padx=24, pady=18)
+
+        def ok():
+            r = var_remote.get().strip().replace("\\", "/").strip("/")
+            if not r:
+                from tkinter import messagebox
+                messagebox.showwarning(
+                    "不能同步到根目录",
+                    "同步到根目录会把 NAS 上所有目录都拉进本地文件夹，"
+                    "本地内容也会散落到根目录。\n请填写一个具体目录名（NAS 上不存在会自动创建）。",
+                    parent=win)
+                return
+            result["dir"] = var_dir.get()
+            result["remote"] = "/" + r
+            win.grab_release()
+            win.destroy()
+
+        ctk.CTkButton(bar, text="创建同步对", width=130, height=36, corner_radius=10,
+                      fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                      text_color=ACCENT_INK, font=("Microsoft YaHei UI", 13, "bold"),
+                      command=ok).pack(side="right")
+        ctk.CTkButton(bar, text="取消", width=96, height=36, corner_radius=10,
+                      fg_color="transparent", hover_color=SURFACE_3,
+                      border_width=1, border_color=BORDER, text_color=TEXT_3, font=BODY,
+                      command=lambda: (win.grab_release(), win.destroy())).pack(side="right", padx=8)
+        self.root.wait_window(win)
+        return result
 
     def _add_from_local(self) -> None:
         from tkinter import filedialog
@@ -407,21 +507,19 @@ class HomeWindow:
         local = filedialog.askdirectory(title="选择要同步的本地文件夹", parent=self.root)
         if not local:
             return
-
-        def got(client):
-            from .remote_picker import RemoteBrowserDialog
-
-            dlg = RemoteBrowserDialog(self.root, client)
-            if dlg.result is None:
-                return
-            remote = "/" + dlg.result if dlg.result else "/"
-            cfg = load_config()
-            cfg.pairs.append(SyncPair(local_path=local, remote_path=remote, enabled=True))
-            save_config(cfg)
-            self.service.reload_config()
-            self._refresh_pairs_page()
-
-        self._connect_client(got)
+        # 规则：NAS 侧同名建目录，绝不镜像根目录
+        name = Path(local).name
+        remote = "/" + name
+        picked = self._confirm_pair(local, remote)
+        if picked is None:
+            return
+        cfg = load_config()
+        cfg.pairs.append(SyncPair(local_path=local, remote_path=picked["remote"],
+                                  enabled=True, direction=picked["dir"]))
+        save_config(cfg)
+        self.service.reload_config()
+        self._refresh_pairs_page()
+        self._toast(f"已添加：{name} → {picked['remote']}")
 
     def _add_from_nas(self) -> None:
         from tkinter import filedialog
@@ -432,8 +530,11 @@ class HomeWindow:
             dlg = RemoteBrowserDialog(self.root, client)
             if dlg.result is None:
                 return
-            remote = "/" + dlg.result if dlg.result else "/"
-            name = remote.strip("/").rsplit("/", 1)[-1] or "NAS同步"
+            remote = dlg.result
+            if not remote:
+                self._toast("不能同步整个根目录，请先进入或新建一个具体文件夹")
+                return
+            name = remote.rsplit("/", 1)[-1] or "NAS同步"
             parent = filedialog.askdirectory(
                 title="选择本地存放位置（将以该文件夹名建立子目录）", parent=self.root)
             if not parent:
@@ -444,8 +545,12 @@ class HomeWindow:
             except OSError as e:
                 self._toast(f"无法建立本地目录：{e}")
                 return
+            picked = self._confirm_pair(local, "/" + remote, default_dir="download")
+            if picked is None:
+                return
             cfg = load_config()
-            cfg.pairs.append(SyncPair(local_path=local, remote_path=remote, enabled=True))
+            cfg.pairs.append(SyncPair(local_path=local, remote_path=picked["remote"],
+                                      enabled=True, direction=picked["dir"]))
             save_config(cfg)
             self.service.reload_config()
             self._refresh_pairs_page()

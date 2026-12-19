@@ -244,11 +244,25 @@ class SyncEngine:
         l_sig = local.get(rel)
         r_ent = remote.get(rel)
         st = state.get(rel)
+        # 方向：upload=本地为唯一真源（只推不拉）| download=远端为唯一真源（只拉不推）| both
+        direction = getattr(pair, "direction", "both") or "both"
+        push_only = direction == "upload"
+        pull_only = direction == "download"
 
         # ---- 只在一边 ----
         if l_sig and not r_ent:
             if st:
-                # 对端删了 → 本地进回收站
+                # 对端删了 → 双向/仅下载：本地进回收站；仅上传（备份）：本地是主，重新推上去
+                if push_only:
+                    meta, reason = self._upload_tracked(rel, lp, l_sig, notify)
+                    if meta is None:
+                        notify("skipped")
+                        report.actions.append(SyncAction("skipped", rel, reason))
+                        return
+                    notify("upload", 1.0)
+                    new_state[rel] = meta
+                    report.actions.append(SyncAction("upload", rel, "远端已删除，按仅上传重新备份"))
+                    return
                 if not allow_deletes:
                     notify("skipped")
                     report.actions.append(SyncAction("skipped", rel, "本轮暂停删除（防误删保护）"))
@@ -258,7 +272,7 @@ class SyncEngine:
                 if lp.exists():
                     move_to_trash(lp)
                 report.actions.append(SyncAction("delete_local", rel, "对端已删除"))
-            else:
+            elif not pull_only:
                 meta, reason = self._upload_tracked(rel, lp, l_sig, notify)
                 if meta is None:
                     notify("skipped")
@@ -271,16 +285,21 @@ class SyncEngine:
 
         if r_ent and not l_sig:
             if st:
-                # 本地删了 → 远端删
-                if not allow_deletes:
+                # 本地删了 → 双向：远端删；仅上传（备份）：远端保留；仅下载：本地恢复
+                if push_only:
+                    new_state[rel] = st
+                    return
+                if not pull_only and not allow_deletes:
                     notify("skipped")
                     report.actions.append(SyncAction("skipped", rel, "本轮暂停删除（防误删保护）"))
                     new_state[rel] = st
                     return
-                notify("delete_remote")
-                self.client.delete(self._rpath(rel))
-                report.actions.append(SyncAction("delete_remote", rel, "本地已删除"))
-            else:
+                if not pull_only:
+                    notify("delete_remote")
+                    self.client.delete(self._rpath(rel))
+                    report.actions.append(SyncAction("delete_remote", rel, "本地已删除"))
+                    return
+            if not push_only:
                 notify("download", 0.0)
                 self.client.download(self._rpath(rel), lp,
                                      progress=self._byte_progress(notify, "download"))
@@ -345,7 +364,8 @@ class SyncEngine:
         # 内容确实不同：按修改时间留新弃旧，新者直接覆盖旧者，不留副本（省空间）
         # 时间差在 MTIME_TOL 内分不出先后（如同步后随即改动）→ 倾向上传，
         # 避免下载覆盖把本地刚做的改动静默吞掉。
-        if l_sig[1] >= (r_ent.mtime or 0) - MTIME_TOL:
+        # 方向约束：仅上传＝本地是主（覆盖远端）；仅下载＝远端是主（覆盖本地）。
+        if push_only or (not pull_only and l_sig[1] >= (r_ent.mtime or 0) - MTIME_TOL):
             meta, reason = self._upload_tracked(rel, lp, l_sig, notify)
             if meta is None:
                 notify("skipped")

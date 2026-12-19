@@ -28,25 +28,33 @@ class FakeClient:
     def delete(self, rel):
         self.calls.append(("delete", rel))
 
-def run_case(name, l_size, l_mtime, r_size, r_mtime, expect):
+def run_case(name, l_size, l_mtime, r_size, r_mtime, expect, direction="both"):
+    """l_size/r_size 传 None 表示该侧没有这个文件。"""
     tmp = Path(tempfile.mkdtemp())
     lp = tmp / "doc.docx"
-    lp.write_bytes(b"L" * l_size)
-    os.utime(lp, (l_mtime, l_mtime))
+    if l_size is not None:
+        lp.write_bytes(b"L" * l_size)
+        os.utime(lp, (l_mtime, l_mtime))
     client = FakeClient()
-    client.remote_size, client.remote_mtime = r_size, r_mtime
+    client.remote_size = r_size or 0
+    client.remote_mtime = r_mtime
     eng = SyncEngine(client, db=None)
     report_actions = []
     def notify(*a): pass
-    local = {"doc.docx": (l_size, l_mtime)}
-    remote = {"doc.docx": RemoteEntry(path="doc.docx", is_dir=False, size=r_size,
-                                      mtime=r_mtime, etag="etag-r")}
+    local = {"doc.docx": (l_size, l_mtime)} if l_size is not None else {}
+    remote = ({"doc.docx": RemoteEntry(path="doc.docx", is_dir=False, size=r_size,
+                                       mtime=r_mtime, etag="etag-r")}
+              if r_size is not None else {})
     state = {}   # 都没见过（首次同步/账本丢失）
     new_state = {}
     class R:
         actions = report_actions
     class Pair:
         local_path = str(tmp)
+        remote_path = ""
+        enabled = True
+
+    Pair.direction = direction
     eng._sync_one(Pair(), "pid", "doc.docx", local, remote, state, new_state, R(), notify)
     kinds = [(a.kind, a.detail) for a in report_actions]
     archives = [p.name for p in tmp.iterdir() if p.name != "doc.docx"]
@@ -67,6 +75,11 @@ ok = True
 #    否则「同步后 2.5 秒内改文件」会被误判同一份而丢改动）
 ok &= run_case("同名同时间同大小→跳过", 100, now, 100, now + 1, [])
 ok &= run_case("同名同时间异大小→上传", 100, now, 999, now + 1, ["upload"])
+# 方向语义：仅上传＝只推本地，远端独有不下载；仅下载＝只拉远端，本地独有不上传
+ok &= run_case("仅上传：远端独有不下载", None, now, 500, now, [], direction="upload")
+ok &= run_case("仅下载：本地独有不上传", 500, now, None, now, [], direction="download")
+ok &= run_case("双向：远端独有→下载（对照）", None, now, 500, now, ["download"])
+ok &= run_case("仅上传：本地覆盖远端（远端更新也推）", 200, now, 300, now + 100, ["upload"], direction="upload")
 # 2) 两边都变、本地较新 → upload 覆盖，无留档
 ok &= run_case("本地较新→覆盖远端", 200, now + 100, 300, now, ["upload"])
 # 3) 两边都变、远端较新 → download 覆盖，无留档
