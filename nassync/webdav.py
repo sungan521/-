@@ -52,6 +52,24 @@ def _is_ip_host(url: str) -> bool:
     return ":" in host  # IPv6 字面量
 
 
+def _auto_socks() -> str:
+    """内置组网（userspace tailscaled）在跑时，tailnet 域名必须经其 SOCKS5 远程解析；
+    调用方没显式传 socks 时自动探测本地 SOCKS 端口，避免各 UI 连接点漏传。"""
+    try:
+        from .tailscale_embedded import SOCKS_PORT
+        import socket
+
+        s = socket.socket()
+        s.settimeout(0.2)
+        try:
+            s.connect(("127.0.0.1", SOCKS_PORT))
+        finally:
+            s.close()
+        return f"socks5h://127.0.0.1:{SOCKS_PORT}"
+    except OSError:
+        return ""
+
+
 def connect_with_fallback(urls: list[str], username: str, password: str,
                           verify_ssl: bool = True, prefer_url: str = "",
                           meta_timeout: float = 10.0, socks: str = "",
@@ -65,6 +83,7 @@ def connect_with_fallback(urls: list[str], username: str, password: str,
     if prefer_url in candidates:
         candidates.remove(prefer_url)
         candidates.insert(0, prefer_url)
+    socks = socks or _auto_socks()   # UI 连接点常漏传：内置组网在跑时自动补上
     errs: list[str] = []
     for url in candidates:
         verify = verify_ssl and not _is_ip_host(url)
