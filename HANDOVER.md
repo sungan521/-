@@ -19,6 +19,7 @@
 >   视觉验收用 `tests/shot_v4.py`（需屏幕录制权限）；无头骨架验收用 `tests/ui_smoke.py`。
 > - **冲突仲裁语义定稿**：两边都改、内容不同、mtime 差在 2.5s 容差内分不出先后 → **倾向上传（本地赢）**，
 >   防止下载覆盖吞掉本地刚做的改动（`engine.py` 冲突分支，与 `test_engine_rules` 期望一致）。
+>   **用户已确认（2026-12-13）：分不出先后时本地赢、覆盖不留档**；Windows 端 exe 已按此重建部署。
 > - **回归修复**：补足上述仲裁分支（原零传输修复只修了跳过判定）；changefeed 测试随机端口 +
 >   atexit 兜底清理（固定端口会被崩溃残留的适配器占用→假红）；`tests/test_changefeed.py`
 >   脚手架补齐合并后新增的统计字段；`GradientButton` 保留 `text` 引用供测试读取。
@@ -159,6 +160,18 @@ veil 渐变 + sheen 描边；**外影在元素背后**——先裁干净底再�
 参考图 `v4_*.png`）。旧流霞粉紫时代的设计源 `design-demos/第二季-静态真玻璃.html` 与
 `design-demos/direction-approved.md` 仅作历史参考。
 
+**内置 Tailscale（windows-mode=dev）生命周期坑**（2026-12-13 卸载系统版后实测）：
+非管理员跑 tailscaled 必须 `--windows-mode=dev`（管道前缀限制，日志原话：socket must be under
+`\\.\pipe\ProtectedPrefix\Administrators\` or pass `--windows-mode=dev`）；而 dev 模式把守护
+生命周期挂在客户端连接上——**最后一个 LocalAPI 客户端断开即掉线**，`tailscale up` 一次性命令
+退出就会触发（"client disconnected … disconnecting Tailscale"），登录/路由被拆、SOCKS 永远不通。
+修法＝常驻一个客户端（`tailscale debug daemon-logs` 流式命令），见 `tailscale_embedded.py`
+`_start_keepalive()`。另两个配套事实：①裸命名管道手写 HTTP 会被 401（"Unable to impersonate
+… until data has been read from that pipe"），鉴权别绕过 CLI；②`url_backup` 必须 `http://`——
+适配器 :5010 是明文 HTTP，`https://` 打过去 TLS 握手直接失败（LAN 未认证 451 是正常应答，
+带认证 PROPFIND 207 即通）。诊断脚手架：`tests/probe_ts_ports.py`（起套件打端口矩阵）、
+`tests/probe_auth_cmp.py`（LAN vs 隧道带认证对照）。
+
 ## 7. 验收标准
 
 1. UI：与验收图并排无明显差异（色点 Δ<24、文字行对齐）；无动效；按钮差异见 T4。
@@ -178,12 +191,21 @@ veil 渐变 + sheen 描边；**外影在元素背后**——先裁干净底再�
 > 下列每条都是**我做的判断**，理由与复核点写在旁边——在另一台电脑上看时，觉得不必要的可以直接撤
 > （除标注外均可 `git checkout <file>` 找回）。
 
+> **Windows 侧复核结论（2026-12-13，用户拍板）**：
+> - 冲突仲裁语义**定稿确认**：容差内分不出先后 → **本地赢（上传）、覆盖不留档**（不改为
+>   「远端赢」或「改名留档」）；exe 已按含此修复的代码重建，Windows 端完成部署。
+> - 清理类删除（skin.py / ui_composite / ui_diff / 旧资产）**确认保留删除**，不再找回；
+>   旧版无用代码就此出库。其余测试健壮性与工具改动一并采纳。
+> - **系统版 Tailscale 已卸载**（用户要求），应用自动切内置模式。排查出 dev 守护掉线与
+>   url_backup scheme 两个问题并修复（详见 §6 组网坑）；设置已补组网 Auth Key（deploy/.env
+>   同源），配置 url_backup 已改 http。tailnet 链路实测 PROPFIND 207 畅通。
+
 **判定「有必要」建议保留的（防御性修复，无行为风险）**
 
 1. `engine.py` 冲突仲裁加容差（`l_sig[1] >= r.mtime - MTIME_TOL` → 上传）：
    原因＝合并的零传输修复只改了跳过判定，仲裁分支仍是裸时间比较，容差内分不出先后时会
-   **下载覆盖本地刚改的文件**（丢改动）。复核点＝若你们更想要「远端赢/两边留档」，改这一行即可；
-   语义与 `tests/test_engine_rules` 的期望一致。
+   **下载覆盖本地刚改的文件**（丢改动）。**语义已由用户确认定稿：分不出先后时本地赢、不留档**；
+   若将来要改「远端赢/两边留档」，改这一行即可。语义与 `tests/test_engine_rules` 的期望一致。
 2. `tests/test_changefeed.py` 随机端口 + atexit 清理：固定 5021 会被崩溃残留的适配器占用 →
    下次跑出假红（我已误判过一轮）。纯测试健壮性，建议保留。
 3. `tests/test_changefeed.py` 脚手架补齐 `last_files/tx_up/...` 字段：`__new__` 跳过 `__init__`
