@@ -153,3 +153,73 @@ def test_identical_upload_is_zero_transfer(stack):
     assert (upstream_root / "same.bin").stat().st_size == st.st_size
     assert hashlib.md5((upstream_root / "same.bin").read_bytes()).hexdigest() == \
         hashlib.md5(data).hexdigest()
+
+
+def test_new_file_chunked_upload(stack):
+    """全新文件走 /__upl 分片上传（含非整块尾块），内容校验。"""
+    client, upstream_root = stack
+    size = D.DELTA_MIN + 12345
+    local_dir = Path(tempfile.mkdtemp())
+    src = local_dir / "newbig.bin"
+    payload = bytes(range(256)) * (size // 256) + bytes(range(size % 256))
+    src.write_bytes(payload)
+    md5 = hashlib.md5(payload).hexdigest()
+
+    sent = []
+    real_put = client.session.put
+
+    def spy_put(url, *a, **k):
+        if "__upl" in str(url):            # params 不在 url 字符串里，别按 ?i= 判断
+            sent.append(k.get("params"))
+        return real_put(url, *a, **k)
+
+    client.session.put = spy_put
+    try:
+        ok = client.upload("newbig.bin", src)
+    finally:
+        client.session.put = real_put
+    assert ok == ""
+    assert len(sent) == (size + D.BLOCK - 1) // D.BLOCK   # 每块一个请求
+    assert hashlib.md5((upstream_root / "newbig.bin").read_bytes()).hexdigest() == md5
+
+
+def test_chunked_upload_resume(stack):
+    """断点续传：第一次在第 3 块中断，第二次只补剩余块，内容一致。"""
+    client, upstream_root = stack
+    size = D.DELTA_MIN + 3 * 1024
+    local_dir = Path(tempfile.mkdtemp())
+    src = local_dir / "resume.bin"
+    payload = bytes(range(256)) * (size // 256) + b"\x00" * (size % 256)
+    src.write_bytes(payload)
+    md5 = hashlib.md5(payload).hexdigest()
+
+    real_put = client.session.put
+    calls = {"n": 0}
+
+    def flaky_put(url, *a, **k):
+        if "__upl" in str(url):            # params 不在 url 字符串里，别按 ?i= 判断
+            calls["n"] += 1
+            if calls["n"] == 3:            # 第 3 块断开
+                raise OSError("simulated drop")
+        return real_put(url, *a, **k)
+
+    client.session.put = flaky_put
+    try:
+        with pytest.raises(Exception):
+            client._chunked_upload("resume.bin", src)
+    finally:
+        client.session.put = real_put
+    assert calls["n"] == 3                       # 前 2 块已入暂存
+
+    st = client.session.get(client._delta_url("__upl", "resume.bin"),
+                            params={"size": src.stat().st_size,
+                                    "mtime": int(src.stat().st_mtime)})
+    assert st.json()["staged"] == 2 * D.BLOCK   # 暂存正好停在块边界
+
+    assert client._chunked_upload("resume.bin", src)
+    assert hashlib.md5((upstream_root / "resume.bin").read_bytes()).hexdigest() == md5
+    # 落盘后暂存清空（status 会重建空暂存 → staged=0）
+    st2 = client.session.get(client._delta_url("__upl", "resume.bin"),
+                             params={"size": src.stat().st_size,
+                                     "mtime": int(src.stat().st_mtime)})
+    assert st2.json()["staged"] == 0

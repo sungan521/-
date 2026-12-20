@@ -172,6 +172,16 @@ veil 渐变 + sheen 描边；**外影在元素背后**——先裁干净底再�
 带认证 PROPFIND 207 即通）。诊断脚手架：`tests/probe_ts_ports.py`（起套件打端口矩阵）、
 `tests/probe_auth_cmp.py`（LAN vs 隧道带认证对照）。
 
+**大文件传输坑（2026-12-20，4.2GB 专辑 zip 实测）**：
+- `http.client` 的**请求行只吃 ASCII**——dav_path 单次解包后含明文中文，原样发给
+  上游会 `UnicodeEncodeError`（适配器返回 502，表象是「连不上 NAS」）。修法＝
+  适配器 `_upath()`（折重复斜杠 + `quote(safe="/%")`）统一处理上游路径；
+  `/__blocks`/`__patch`/`__upl` 三端点共用。此坑曾让 `/__patch` 在生产静默失效
+  （客户端 delta 失败自动回退整传，测试用的 wsgidav 太宽容没暴露）。
+- 新文件无远端清单 → 走**分片上传 `/__upl`**（暂存+断点续传+安全落盘，协议见
+  `deploy/minas_dav_expand.md` 方案节）；单片 4MiB 永不超时。整传/落盘的超时按
+  文件大小放宽（`max(120, MB)+60`），上游大写入用独享连接（`Upstream.request(timeout=)`）。
+
 ## 7. 验收标准
 
 1. UI：与验收图并排无明显差异（色点 Δ<24、文字行对齐）；无动效；按钮差异见 T4。

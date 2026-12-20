@@ -27,6 +27,10 @@ class WebDavError(RuntimeError):
     pass
 
 
+class UplUnavailable(WebDavError):
+    """/__upl 分片上传端点不可用（旧适配器/非适配器）→ 调用方回退整传。"""
+
+
 def friendly_error(err: Exception | str) -> str:
     """把底层网络异常翻译成人话。"""
     s = str(err)
@@ -328,6 +332,62 @@ class WebDavClient:
         except Exception:
             return None
 
+    def _chunked_upload(self, rel: str, local_path, progress=None) -> bool:
+        """新文件分片上传（/__upl）：每块 4MiB 一请求，抗超时、支持断点续传。
+
+        与块级 delta 互补：delta 只用于「改已有文件」（要远端清单做差），
+        全新文件没有清单，走这里的暂存+落盘路径（单片请求永不超时，中断后
+        下轮从暂存边界续传）。协议不可用抛 UplUnavailable（调用方回退整传）；
+        传输中断抛 WebDavError（保留暂存，下轮续传）。
+        """
+        from . import delta as D
+
+        path = Path(local_path)
+        st = path.stat()
+        new_size, mtime = st.st_size, int(st.st_mtime)
+        url = self._delta_url("__upl", rel)
+        try:
+            r = self.session.get(url, params={"size": new_size, "mtime": mtime},
+                                 verify=self.session.verify, timeout=15)
+        except requests.RequestException as e:
+            raise UplUnavailable(friendly_error(e)) from e
+        if r.status_code != 200:
+            raise UplUnavailable(f"upl status HTTP {r.status_code}")
+        info = r.json()
+        if not info.get("ok"):
+            raise UplUnavailable(info.get("err") or "upl status 失败")
+        bs = int(info.get("bs") or D.BLOCK)
+        staged = int(info.get("staged") or 0)
+        if staged > new_size:
+            staged = 0
+        try:
+            with open(path, "rb") as f:
+                f.seek(staged)
+                idx = staged // bs
+                while staged < new_size:
+                    chunk = f.read(min(bs, new_size - staged))
+                    r = self.session.put(
+                        url, params={"i": idx}, data=chunk,
+                        headers={"Content-Length": str(len(chunk))},
+                        verify=self.session.verify, timeout=(15, 120))
+                    if r.status_code != 200:
+                        raise WebDavError(f"分片上传第 {idx} 块失败: HTTP {r.status_code}")
+                    staged += len(chunk)
+                    idx += 1
+                    if progress:
+                        progress(staged, new_size)
+            r = self.session.post(
+                url, params={"finish": "1"},
+                headers={"X-New-Size": str(new_size)},
+                verify=self.session.verify,
+                timeout=(15, max(120, new_size // (1024 * 1024)) + 60))
+            if r.status_code != 200:
+                raise WebDavError(
+                    f"分片上传落盘失败: HTTP {r.status_code} {r.text[:120]}")
+        except requests.RequestException as e:
+            raise WebDavError(friendly_error(e)) from e
+        return True
+
     def _delta_upload(self, rel: str, local_path, manifest: dict,
                       progress=None) -> bool:
         """块级上传：只传变化块，适配器拼装。返回 True 表示已处理（含免传输）。"""
@@ -559,13 +619,25 @@ class WebDavClient:
                         return ""      # 块级路径已在适配器侧安全落盘
                 except Exception:
                     pass              # 回退整传
+            else:
+                # 新文件（远端无清单）→ 分片上传；协议不可用回退整传，
+                # 传输中断则保留暂存、下轮续传（不浪费已传部分）
+                try:
+                    if self._chunked_upload(rel, local_path, progress):
+                        return ""
+                except UplUnavailable:
+                    pass
+                except WebDavError:
+                    raise
 
         tmp_rel = rel + ".nas-sync.tmp"
         data = open(local_path, "rb")
         if progress:
             data = _ProgressReader(data, total, progress)
         try:
-            resp = self._request("PUT", tmp_rel, data=data, meta=False)
+            # 整传读超时按文件大小放宽（meta_timeout 即显式 read 超时），防大文件被掐断
+            resp = self._request("PUT", tmp_rel, data=data, meta=False,
+                                 meta_timeout=max(60, total // (1024 * 1024)))
         finally:
             data.close()
         if resp.status_code not in (200, 201, 204):

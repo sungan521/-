@@ -214,28 +214,38 @@ class Upstream:
         self.ctx = ssl._create_unverified_context() if tls else None
 
     def request(self, method: str, path: str, body: bytes | None,
-                headers: dict[str, str]):
+                headers: dict[str, str], timeout: float | None = None):
+        # 大请求（GB 级写入等）独享连接 + 放宽超时：keep-alive 默认 15s 会在
+        # 上游落盘大文件时被 read 等待掐断（"连不上 NAS"实为传输超时）。
+        if timeout:
+            conn = self._new_conn(timeout)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                return conn.getresponse()
+            except (http.client.HTTPException, OSError):
+                conn.close()
+                conn = self._new_conn(timeout)
+                conn.request(method, path, body=body, headers=headers)
+                return conn.getresponse()
         conn = getattr(_local, "conn", None)
         if conn is None:
-            if self.tls:
-                conn = http.client.HTTPSConnection(self.host, self.port,
-                                                   context=self.ctx, timeout=15)
-            else:
-                conn = http.client.HTTPConnection(self.host, self.port, timeout=15)
+            conn = self._new_conn(15)
             _local.conn = conn
         try:
             conn.request(method, path, body=body, headers=headers)
             return conn.getresponse()
         except (http.client.HTTPException, OSError):
             conn.close()
-            if self.tls:
-                conn = http.client.HTTPSConnection(self.host, self.port,
-                                                   context=self.ctx, timeout=15)
-            else:
-                conn = http.client.HTTPConnection(self.host, self.port, timeout=15)
+            conn = self._new_conn(15)
             _local.conn = conn
             conn.request(method, path, body=body, headers=headers)
             return conn.getresponse()
+
+    def _new_conn(self, timeout: float):
+        if self.tls:
+            return http.client.HTTPSConnection(self.host, self.port,
+                                               context=self.ctx, timeout=timeout)
+        return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -243,6 +253,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "minas-dav-expand/1.0"
     upstream: Upstream = None      # 由 main 注入
     changelog: ChangeLog = None    # 由 main 注入
+    staging_dir: str = ""          # 新文件分片上传暂存目录（由 main 注入）
 
     # ---------- 递归展开 ----------
 
@@ -373,11 +384,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/__blocks/"):
             self._blocks()
             return
+        if self.path.startswith("/__upl/"):
+            self._upl_status()
+            return
         self._proxy()
 
     def do_POST(self) -> None:     # noqa: N802
         if self.path.startswith("/__patch/"):
             self._patch()
+            return
+        if self.path.startswith("/__upl/"):
+            self._upl_finish()
             return
         self._proxy()
 
@@ -408,9 +425,22 @@ class Handler(BaseHTTPRequestHandler):
 
         return unquote(url_path.split("?", 1)[0])
 
+    def _upath(self, dav_path: str) -> str:
+        """上游请求路径：折掉重复斜杠并转 ASCII（http.client 只吃 ASCII 路径）。
+
+        /__blocks /__patch /__upl 的 dav_path 由客户端 URL 单次解包得来，
+        含明文中文与双重斜杠；原样发给上游会 UnicodeEncodeError（表现为 502）。
+        """
+        import re as _re
+        from urllib.parse import quote as _q
+
+        p = _re.sub(r"/{2,}", "/", dav_path)
+        return _q(p, safe="/%")
+
     def _upstream_blocks(self, dav_path: str):
         """顺序读上游文件，按块产出 (序号, bytes)。"""
-        resp = self.upstream.request("GET", dav_path, None, {"Authorization": self._auth()})
+        resp = self.upstream.request("GET", self._upath(dav_path), None,
+                                     {"Authorization": self._auth()})
         if resp.status != 200:
             resp.read()
             raise RuntimeError(f"upstream GET {resp.status}")
@@ -535,9 +565,10 @@ class Handler(BaseHTTPRequestHandler):
                 # （直接 PUT 覆盖会触发该设备「覆盖写不截断」的损坏坑）
                 tmp_path = dav_path + ".nas-sync.tmp"
                 resp = self.upstream.request(
-                    "PUT", tmp_path, gen(),
+                    "PUT", self._upath(tmp_path), gen(),
                     {"Authorization": self._auth(),
-                     "Content-Length": str(new_size)})
+                     "Content-Length": str(new_size)},
+                    timeout=max(120, new_size // (1024 * 1024)) + 60)
                 resp.read()
                 if resp.status not in (200, 201, 204):
                     raise RuntimeError(f"upstream PUT {resp.status}")
@@ -545,16 +576,162 @@ class Handler(BaseHTTPRequestHandler):
                 port = self.upstream.port
                 netloc = self.upstream.host if (scheme == "https" and port == 443) or \
                     (scheme == "http" and port == 80) else f"{self.upstream.host}:{port}"
-                dest = f"{scheme}://{netloc}{dav_path}"
+                dest = f"{scheme}://{netloc}{self._upath(dav_path)}"
                 resp = self.upstream.request(
-                    "MOVE", tmp_path, None,
+                    "MOVE", self._upath(tmp_path), None,
                     {"Authorization": self._auth(), "Destination": dest,
                      "Overwrite": "T"})
                 resp.read()
                 if resp.status not in (201, 204):
                     raise RuntimeError(f"upstream MOVE {resp.status}")
         except Exception as e:
-            self._json(502, {"ok": False, "err": str(e)[:160]})
+            import traceback
+
+            self._json(502, {"ok": False, "err": str(e)[:160],
+                             "tb": traceback.format_exc()[-600:]})
+            return
+        self._json(200, {"ok": True, "size": new_size})
+
+    # ---------- 新文件分片上传（/__upl，断点续传，同步助手专用） ----------
+
+    def _upl_paths(self, dav_path: str) -> tuple[str, str]:
+        """暂存文件与元数据文件路径（sha1 命名，避免特殊字符）。"""
+        import hashlib
+        import os
+        import tempfile
+
+        base = self.staging_dir or tempfile.gettempdir()
+        key = hashlib.sha1(dav_path.encode("utf-8")).hexdigest()
+        os.makedirs(base, exist_ok=True)
+        return os.path.join(base, key + ".part"), os.path.join(base, key + ".meta")
+
+    def _upl_status(self) -> None:
+        """GET /__upl/<path>?size=N&mtime=T → {"ok":true,"bs":B,"staged":M}
+
+        声明的 (size, mtime) 与暂存元数据不一致 → 清空重传（防止改过内容的
+        文件续传出错块）；staged 按整块边界给客户端续传。
+        """
+        import os
+        import time
+
+        from urllib.parse import parse_qs
+
+        try:
+            qs = parse_qs(self.path.partition("?")[2])
+            dav_path = self._dav_path(self.path[len("/__upl"):])
+            declared = qs.get("size", [""])[0] + "|" + qs.get("mtime", [""])[0]
+            part, meta_path = self._upl_paths(dav_path)
+            if os.path.exists(part):
+                meta = ""
+                if os.path.exists(meta_path):
+                    with open(meta_path, encoding="utf-8") as f:
+                        meta = f.read().strip()
+                stale = time.time() - os.path.getmtime(part) > 7 * 86400
+                if meta != declared or stale:
+                    os.remove(part)
+                    try:
+                        os.remove(meta_path)
+                    except OSError:
+                        pass
+            if not os.path.exists(part):
+                with open(part, "wb"):
+                    pass
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    f.write(declared)
+            staged = os.path.getsize(part)
+            self._json(200, {"ok": True, "bs": self.BLOCK,
+                             "staged": staged - staged % self.BLOCK})
+        except Exception as e:
+            self._json(502, {"ok": False, "err": str(e)[:120]})
+
+    def _upl_block(self) -> None:
+        """PUT /__upl/<path>?i=N —— 写第 N 块到暂存（4MiB 级单请求，永不超时）。"""
+        import os
+
+        from urllib.parse import parse_qs
+
+        try:
+            qs = parse_qs(self.path.partition("?")[2])
+            idx = int(qs.get("i", [""])[0])
+            bs = int(self.headers.get("X-Block-Size") or self.BLOCK)
+            length = int(self.headers.get("Content-Length") or -1)
+            if (idx < 0 or bs <= 0 or bs > 64 * 1024 * 1024
+                    or length < 0 or length > 64 * 1024 * 1024):
+                raise ValueError("bad headers")
+            dav_path = self._dav_path(self.path[len("/__upl"):])
+            part, _ = self._upl_paths(dav_path)
+            data = self.rfile.read(length) if length else b""
+            if len(data) != length:
+                raise ValueError("short body")
+            with open(part, "r+b" if os.path.exists(part) else "wb") as f:
+                f.seek(idx * bs)
+                f.write(data)
+            self._json(200, {"ok": True, "i": idx, "n": len(data)})
+        except Exception as e:
+            self._json(502, {"ok": False, "err": str(e)[:120]})
+
+    def _upl_finish(self) -> None:
+        """POST /__upl/<path>?finish=1 —— 校验暂存完整 → 安全落盘。
+
+        落盘沿用 _patch 的安全覆盖写：临时名 PUT → MOVE 挪正（直接 PUT 覆盖
+        会触发该设备「覆盖写不截断」的损坏坑）。
+        """
+        import os
+
+        try:
+            new_size = int(self.headers.get("X-New-Size") or -1)
+            if new_size < 0:
+                raise ValueError("bad X-New-Size")
+            dav_path = self._dav_path(self.path[len("/__upl"):])
+            part, meta_path = self._upl_paths(dav_path)
+            staged = os.path.getsize(part) if os.path.exists(part) else 0
+            if staged > new_size:
+                os.remove(part)          # 文件缩水，暂存作废
+                self._json(409, {"ok": False, "staged": 0, "reset": True})
+                return
+            if staged < new_size:
+                self._json(409, {"ok": False, "staged": staged})
+                return
+
+            def gen():
+                with open(part, "rb") as f:
+                    while True:
+                        chunk = f.read(256 * 1024)
+                        if not chunk:
+                            break
+                        yield chunk
+
+            tmp_path = dav_path + ".nas-sync.tmp"
+            resp = self.upstream.request(
+                "PUT", self._upath(tmp_path), gen(),
+                {"Authorization": self._auth(),
+                 "Content-Length": str(new_size)},
+                timeout=max(120, new_size // (1024 * 1024)) + 60)
+            resp.read()
+            if resp.status not in (200, 201, 204):
+                raise RuntimeError(f"upstream PUT {resp.status}")
+            scheme = "https" if self.upstream.tls else "http"
+            port = self.upstream.port
+            netloc = self.upstream.host if (scheme == "https" and port == 443) or \
+                (scheme == "http" and port == 80) else f"{self.upstream.host}:{port}"
+            dest = f"{scheme}://{netloc}{self._upath(dav_path)}"
+            resp = self.upstream.request(
+                "MOVE", self._upath(tmp_path), None,
+                {"Authorization": self._auth(), "Destination": dest,
+                 "Overwrite": "T"})
+            resp.read()
+            if resp.status not in (201, 204):
+                raise RuntimeError(f"upstream MOVE {resp.status}")
+            for p in (part, meta_path):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        except Exception as e:
+            import traceback
+
+            self._json(502, {"ok": False, "err": str(e)[:160],
+                             "tb": traceback.format_exc()[-600:]})
             return
         self._json(200, {"ok": True, "size": new_size})
 
@@ -562,6 +739,9 @@ class Handler(BaseHTTPRequestHandler):
         self._proxy()
 
     def do_PUT(self) -> None:      # noqa: N802
+        if self.path.startswith("/__upl/"):
+            self._upl_block()
+            return
         self._proxy()
 
     def do_DELETE(self) -> None:   # noqa: N802
@@ -626,6 +806,10 @@ def main() -> int:
         return 2
     scheme, host, port = up.group(1), up.group(2), int(up.group(3) or 443)
     Handler.upstream = Upstream(host, port, tls=(scheme == "https"))
+
+    # 分片上传暂存：watch 树同级目录（同卷、不被同步、不触发 inotify）
+    Handler.staging_dir = (os.path.join(os.path.dirname(args.watch.rstrip("/")),
+                                        ".nas-sync-upl") if args.watch else "")
 
     if args.watch:
         Handler.changelog = ChangeLog()
