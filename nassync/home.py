@@ -469,8 +469,8 @@ class HomeWindow:
                            ("download", "仅下载")):
             ctk.CTkRadioButton(drow, text=label, variable=var_dir, value=val,
                                font=BODY, text_color=TEXT, fg_color=ACCENT,
-                               border_color=BORDER, hover_color=ACCENT,
-                               fg_color_selected=ACCENT).pack(side="left", padx=(0, 16))
+                               border_color=BORDER, hover_color=ACCENT).pack(
+                side="left", padx=(0, 16))
 
         bar = ctk.CTkFrame(win, fg_color="transparent")
         bar.pack(fill="x", padx=24, pady=18)
